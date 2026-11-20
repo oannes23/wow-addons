@@ -286,6 +286,12 @@ local function Build()
   f.scan:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -26)
   f.scan:SetText(L["Scan steals"])
   f.scan:SetScript("OnClick", OnAction)
+  f.check = CreateFrame("Button", nil, f, "UIPanelButtonTemplate") -- steals: depth-check the open CHECK rows (D-067)
+  f.check:SetSize(64, 18)
+  f.check:SetPoint("TOPRIGHT", f, "TOPRIGHT", -108, -26)
+  f.check:SetText(L["Check"])
+  f.check:SetScript("OnClick", function() if ns.Steals then ns.Steals.Check() end end)
+  f.check:Hide()
   f.steals = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- status line of the current mode
   f.steals:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -50)
   f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -329,6 +335,8 @@ function Panel.Refresh()
   end
   f.steals:SetText(status)
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end
+  local checks = mode == "steals" and ns.Steals and ns.Steals.CheckCount and ns.Steals.CheckCount() or 0
+  if checks > 0 then f.check:SetText(format(L["Check %d"], checks)) f.check:Show() else f.check:Hide() end
   local rows = house and Panel.BuildRows(house, mode) or {}
   f.empty:SetText(#rows == 0 and EmptyText(mode, house) or "")
   for i = 1, MAX_ROWS do

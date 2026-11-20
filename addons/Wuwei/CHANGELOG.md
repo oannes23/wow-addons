@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.0
+- **Check button** (SPEC D-067). In the Steals tab, **Check N** next to Scan steals runs the depth check on the N CHECK rows still open, without scanning again. When the search limit stops a scan's or a check's depth checks halfway, click Check a minute later to finish them. Also `/wuwei steals check`. It works even with automatic checks off, and a half-finished scan still continues where it stopped on your next Scan click.
+
 ## 0.9.1
 - Fixed: after a steal scan with depth checks, the auction house list could stay on "Searching" with nothing happening (SPEC D-066). The scan now waits a moment for the last results before its depth checks, and ends by repeating its last list search once, so Blizzard's list fills as it did before.
 

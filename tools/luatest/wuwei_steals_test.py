@@ -841,7 +841,7 @@ def test_auto_depth_after_scan():
     ns.Steals.Scan(); run(g, ns)
     o = out(g, before)
     assert items_searched(g) == [8485] and found_ids(ns) == [8485, 13518] and ns.Steals.found[13518].check
-    assert "depth checks stopped at the search budget; Search the remaining CHECK rows" in o and "depth checks 1:" in o, o
+    assert "depth checks stopped at the search budget; Check again in a minute for the rest" in o and "depth checks 1:" in o, o
 
     # the shared throttle reserve still applies: no tokens to spare, no depth checks
     rt, ns, g = depth_setup()
@@ -901,6 +901,63 @@ def test_auto_depth_after_scan():
     ns.Panel.Search(13518)
     assert not S.state.active and "stopped because you searched" in out(g, before)
     assert S.StatusText().endswith("stopped") or "stopped" in strip(S.StatusText())
+    no_forbidden(g)
+
+
+def test_check_button():
+    """D-067: Check runs only the depth phase on the open CHECK rows, per click, resumable after the budget stops it,
+    whatever the automatic setting; it never moves a partial scan's resume point."""
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    g.WuweiDB.stealsDepth = False                                        # automatic checks off: the scan leaves 2 CHECKs
+    S.Scan(); run(g, ns)
+    assert found_ids(ns) == [8485, 13518] and items_searched(g) == []
+    ns.Panel.Refresh(); f = ns.Panel.frame
+    assert f.check.shown and strip(f.check.label) == "Check 2" and S.CheckCount() == 2
+    S.cursor = "keys:4242"                                              # pretend a partial scan is waiting to resume
+    S.MAX_DEPTH = 1
+    before = len(g.printed); n = len(g.aq)
+    f.check.scripts.OnClick(f.check)                                   # the button, explicit despite stealsDepth off
+    assert S.state.active and S.state.kind == "check"
+    ns.Panel.Refresh(); assert not f.check.shown                       # hidden while it runs (the action button is Stop)
+    run(g, ns)
+    o = out(g, before)
+    assert items_searched(g) == [8485] and found_ids(ns) == [8485, 13518] and S.found[13518].check
+    assert "Steals check: 2 found" in o and "Check again in a minute for the rest" in o and "depth checks 1:" in o, o
+    assert [q.kind for q in list(g.aq.values())[n:]] == ["item", "keys"]  # its own restore: the checked rows' keys
+    assert sorted(int(k.itemID) for k in list(g.aq.values())[-1].sentKeys.values()) == [8485, 13518]
+    assert S.cursor == "keys:4242"                                      # the scan's resume point is untouched
+    ns.Panel.Refresh(); assert strip(f.check.label) == "Check 1"
+    # a minute later: Check again picks up the rest
+    g.now += 61
+    before = len(g.printed)
+    assert S.Check() is True
+    run(g, ns)
+    assert items_searched(g) == [8485, 13518] and found_ids(ns) == [8485] and S.cursor == "keys:4242"
+    assert "1 falling floors removed" in out(g, before)
+    ns.Panel.Refresh(); assert not f.check.shown and S.CheckCount() == 0
+    # nothing to check, already running, AH closed: refusals without queries
+    n = len(g.aq); before = len(g.printed)
+    assert S.Check() is False and "No CHECK rows to check." in out(g, before) and len(g.aq) == n
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    g.WuweiDB.stealsDepth = False
+    S.Scan(); run(g, ns)
+    S.Check()
+    before = len(g.printed)
+    assert S.Check() is False and "already running" in out(g, before)
+    ns.Panel.Search(8485)                                               # your Search stops a check like a scan
+    assert not S.state.active and "Steals check stopped because you searched; Check again to resume." in out(g, before)
+    g.AuctionHouseFrame.shown = False
+    before = len(g.printed)
+    assert S.CheckCount() == 0 and S.Check() is False and "Open the auction house first." in out(g, before)
+    g.AuctionHouseFrame.shown = True
+    # the slash command
+    rt, ns, g = depth_setup()
+    g.WuweiDB.stealsDepth = False
+    ns.Steals.Scan(); run(g, ns)
+    ns.Steals.Slash("check"); run(g, ns)
+    assert items_searched(g) == [8485, 13518]
     no_forbidden(g)
 
 
@@ -1000,6 +1057,7 @@ def main():
     test_steal_vs_check_by_total_quantity()
     test_depth_check_on_item_search()
     test_auto_depth_after_scan()
+    test_check_button()
     test_resale_text()
     test_grep_safety()
     print("Wuwei steals harness: OK")

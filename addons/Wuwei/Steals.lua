@@ -415,7 +415,9 @@ function Steals.Stop(reason)
   for i = math.max(S.qi, 1), #S.queue do
     if not S.queue[i].done then nextJob = S.queue[i] break end
   end
-  Steals.cursor = (reason ~= "done" and nextJob) and nextJob.key or nil
+  if S.kind ~= "check" then -- a Check run has no jobs: it must not reset a partial scan's resume point (D-067)
+    Steals.cursor = (reason ~= "done" and nextJob) and nextJob.key or nil
+  end
   S.job = nil
   if ticker then ticker:SetScript("OnUpdate", nil) end
   local n = 0
@@ -423,8 +425,8 @@ function Steals.Stop(reason)
   S.foundCount = n
   if reason == "done" or reason == "budget" then
     local tail = ""
-    if reason == "budget" and (S.depthSent or 0) > 0 then
-      tail = L[" (depth checks stopped at the search budget; Search the remaining CHECK rows)"]
+    if reason == "budget" and ((S.depthSent or 0) > 0 or S.kind == "check") then
+      tail = L[" (depth checks stopped at the search budget; Check again in a minute for the rest)"]
     elseif reason == "budget" then
       tail = L[" (partial: search budget; Scan again in a minute to continue)"]
     end
@@ -433,11 +435,13 @@ function Steals.Stop(reason)
         S.floors or 0, S.confirmed or 0)
     end
     if (S.namesMissing or 0) > 0 then tail = tail .. format(L[" · %d gear names still loading"], S.namesMissing) end
-    Say(format(L["Steals scan: %d found · queries: %d%s."], n, S.sent, tail))
+    Say(format(S.kind == "check" and L["Steals check: %d found · queries: %d%s."] or L["Steals scan: %d found · queries: %d%s."],
+      n, S.sent, tail))
   elseif reason == "player" or reason == "search" then
-    Say(L["Steals scan stopped because you searched; Scan again to resume."])
+    Say(S.kind == "check" and L["Steals check stopped because you searched; Check again to resume."]
+      or L["Steals scan stopped because you searched; Scan again to resume."])
   elseif reason == "cancel" then
-    Say(L["Steals scan cancelled; Scan again to resume."])
+    Say(S.kind == "check" and L["Steals check cancelled; Check again to resume."] or L["Steals scan cancelled; Scan again to resume."])
   end
   Refresh()
 end
@@ -476,9 +480,10 @@ end
 
 -- Depth phase (D-065). The CHECK rows still open after the last job, deepest discount first: non-commodity items
 -- (a commodity search answers as commodity results, which the depth check doesn't read) with cached key info.
-local function DepthQueue()
+-- explicit: the Check button (D-067) runs whatever the automatic setting says.
+local function DepthQueue(explicit)
   local q, AH = {}, C_AuctionHouse
-  if ns.db.stealsDepth == false or not (AH.SendSearchQuery and AH.GetItemKeyInfo) then return q end
+  if (ns.db.stealsDepth == false and not explicit) or not (AH.SendSearchQuery and AH.GetItemKeyInfo) then return q end
   for _, f in ipairs(Steals.Rows(huge)) do
     if f.check and type(f.key) == "table" then -- a search always clears check, so a CHECK row is still unsearched
       local ok, info = pcall(AH.GetItemKeyInfo, f.key)
@@ -651,9 +656,10 @@ local function Answered(failed)
   if job.kind == "keys" and not failed then Steals.keysOK = true end
 end
 
--- Start a scan (the panel button and `/wuwei steals scan`). Click-started only (D-035).
-function Steals.Scan()
-  if not (ns.db and ns.db.enabled) then Say(L["Wuwei is toggled off (/wuwei toggle)."]) return false end
+-- What both click-started runs need (D-035): the feature on, a list for this house, the AH open, nothing running.
+-- Returns the steals block, or nil after saying why.
+local function Preflight()
+  if not (ns.db and ns.db.enabled) then Say(L["Wuwei is toggled off (/wuwei toggle)."]) return nil end
   local s = Steals.Data()
   if not s then
     local p = ns.Plan.Get()
@@ -662,22 +668,38 @@ function Steals.Scan()
     else
       Say(L["No steals list in the current plan."])
     end
-    return false
+    return nil
   end
-  if ns.db.steals == false then Say(L["Steals are off (/wuwei steals on)."]) return false end
-  if not AHOpen() then Say(L["Open the auction house first."]) return false end
-  if S.active then Say(L["Steals scan already running."]) return false end
+  if ns.db.steals == false then Say(L["Steals are off (/wuwei steals on)."]) return nil end
+  if not AHOpen() then Say(L["Open the auction house first."]) return nil end
+  if S.active then Say(L["Steals scan already running."]) return nil end
   local AH = C_AuctionHouse
   if not (AH.SendBrowseQuery and AH.GetBrowseResults and AH.SearchForItemKeys) then
     Say(L["This client lacks the browse API; steals scan unavailable."])
-    return false
+    return nil
   end
   local house = ns.House.Detect()
   if s.house and house ~= s.house then
     Say(format(L["The steals list is for house %s; you are at %s. Use /wuwei house %s if detection is wrong."],
       tostring(s.house), tostring(house), tostring(s.house)))
-    return false
+    return nil
   end
+  return s
+end
+
+local function Begin(kind, queue)
+  S.queue, S.qi, S.sent, S.job, S.awaiting = queue, 0, 0, nil, nil
+  S.timeouts, S.errors, S.namesMissing, S.result, S.lastSend, S.waitSince = 0, 0, 0, nil, nil, nil
+  S.phase, S.depth, S.di, S.depthSent, S.floors, S.confirmed = nil, nil, 0, 0, 0, 0
+  S.lastKeys, S.restoreReason, S.kind = nil, nil, kind
+  S.active, S.startedAt = true, GetTime()
+  if ns.Panel and ns.Panel.SetMode then ns.Panel.SetMode("steals", true) end
+  if ticker then ticker:SetScript("OnUpdate", function() Steals.Tick() end) end
+end
+
+-- Start a scan (the panel button and `/wuwei steals scan`). Click-started only (D-035).
+function Steals.Scan()
+  if not Preflight() then return false end
   local jobs = Steals.BuildJobs()
   if #jobs == 0 then Say(L["No steals list in the current plan."]) return false end
   -- Rotate so this scan starts where the last partial one stopped.
@@ -686,13 +708,32 @@ function Steals.Scan()
   local q = {}
   for i = start, #jobs do q[#q + 1] = jobs[i] end
   for i = 1, start - 1 do q[#q + 1] = jobs[i] end
-  S.queue, S.qi, S.sent, S.job, S.awaiting = q, 0, 0, nil, nil
-  S.timeouts, S.errors, S.namesMissing, S.result, S.lastSend, S.waitSince = 0, 0, 0, nil, nil, nil
-  S.phase, S.depth, S.di, S.depthSent, S.floors, S.confirmed = nil, nil, 0, 0, 0, 0
-  S.lastKeys, S.restoreReason = nil, nil
-  S.active, S.startedAt = true, GetTime()
-  if ns.Panel and ns.Panel.SetMode then ns.Panel.SetMode("steals", true) end
-  if ticker then ticker:SetScript("OnUpdate", function() Steals.Tick() end) end
+  Begin("scan", q)
+  Steals.Tick()
+  return true
+end
+
+-- CHECK rows the Check button would search now (D-067).
+function Steals.CheckCount()
+  if not (Steals.On() and AHOpen()) or S.active then return 0 end
+  return #DepthQueue(true)
+end
+
+-- Check (D-067; the panel's Check button and `/wuwei steals check`): only the depth phase, on the CHECK rows open now,
+-- whatever `stealsDepth` says. Same budget per click (MAX_DEPTH, the shared throttle and its reserve), the same settle
+-- and restore (the restore re-sends the checked rows' keys, at most CHUNK). For a scan or a check the budget cut short:
+-- click again a minute later.
+function Steals.Check()
+  if not Preflight() then return false end
+  local q = DepthQueue(true)
+  if #q == 0 then Say(L["No CHECK rows to check."]) return false end
+  local keys = {}
+  for _, d in ipairs(q) do
+    local f = found[d.id]
+    if #keys < Steals.CHUNK and f and type(f.key) == "table" then keys[#keys + 1] = f.key end
+  end
+  Begin("check", {})
+  S.phase, S.depth, S.lastKeys = "depth", q, keys
   Steals.Tick()
   return true
 end
@@ -758,7 +799,7 @@ function Steals.TooltipLine(id)
 end
 
 ----------------------------------------------------------------------------------------------------
--- /wuwei steals [on|off|scan|stop|sound [on|off]|depth [on|off]]
+-- /wuwei steals [on|off|scan|check|stop|sound [on|off]|depth [on|off]]
 ----------------------------------------------------------------------------------------------------
 function Steals.Slash(arg)
   local sub, rest = (arg or ""):lower():match("^(%S*)%s*(%S*)")
@@ -769,6 +810,9 @@ function Steals.Slash(arg)
     Steals.Stop("off")
   elseif sub == "scan" then
     Steals.Scan()
+    return
+  elseif sub == "check" then
+    Steals.Check()
     return
   elseif sub == "stop" or sub == "cancel" then
     if not Steals.Cancel("cancel") then Say(L["No steals scan running."]) end
@@ -782,7 +826,7 @@ function Steals.Slash(arg)
     elseif rest == "off" then ns.db.stealsDepth = false
     else ns.db.stealsDepth = ns.db.stealsDepth == false end
   elseif sub ~= "" then
-    Say(L["usage: /wuwei steals [on | off | scan | stop | sound [on|off] | depth [on|off]]"])
+    Say(L["usage: /wuwei steals [on | off | scan | check | stop | sound [on|off] | depth [on|off]]"])
     return
   end
   Say(Steals.StatusLine())

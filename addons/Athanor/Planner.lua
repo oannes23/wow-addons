@@ -12,6 +12,7 @@ ns.Planner = Planner
 Planner.DISENCHANT = 13262
 Planner.PASSES = 2       -- plan, reprice reagents at the planned quantities, plan again
 Planner.FIRST_GUESS = 10 -- crafts per recipe assumed on the first pass (prices at depth for ~10 crafts)
+Planner.DAY_CRAFTS = 100 -- the Profit view never plans more crafts a day than this (D-006)
 
 function Planner.Data() return ns.LADDER end
 
@@ -81,62 +82,133 @@ local function Segments(segs, lad, stride, src, house, skill)
   end
 end
 
--- Price per unit of `id` when buying q units. A vendor price (merchant scan, then the pipeline's list) beats
--- everything: never buy a vendor item on the AH. Otherwise one combined order book is walked cheapest first: every
--- house's AH listings plus, for an enchanter, disenchant fodder (D-002). A thin cheap source supplies what it holds
--- and the rest comes from the next one. Returns unit, src ("vendor" | "ah" | "de", the source supplying most
--- units), house, fodder item, short (the book holds fewer than q: the rest priced at its dearest point).
-function Planner.UnitPrice(ctx, id, q)
-  local L = Planner.Data()
-  local it = L and L.items[id]
-  local v = (ctx.vendor and ctx.vendor[id]) or (it and it.v)
-  if v then return v, "vendor" end
-  if not it then return nil end
-  q = max(1, q or 1)
+-- Every source of an item, cheapest first: AH listings at each house plus, for an enchanter, disenchant fodder.
+local function Book(ctx, it)
   local segs = {}
   for _, h in ipairs(Houses(ctx)) do
     if type(it[h]) == "table" then Segments(segs, it[h], 2, "ah", h) end
     local fl = ctx.deSkill and it["f" .. h]
     if type(fl) == "table" then Segments(segs, fl, 4, "de", h, ctx.deSkill) end
   end
-  if #segs == 0 then return nil end
   table.sort(segs, function(a, b)
     if a.p ~= b.p then return a.p < b.p end
     if a.house ~= b.house then return a.house < b.house end
     return a.src < b.src
   end)
-  local left, cost, dearest, top, topTake = q, 0, 0, nil, 0
+  return segs
+end
+
+-- Cumulative units at the end of each segment of `id`'s book, cheapest first: where its unit price steps up. (A
+-- vendor item's AH book only adds candidate points; Value still prices it at the vendor.)
+local function Breaks(ctx, id)
+  local L = Planner.Data()
+  local it = L and L.items[id]
+  local out, cum = {}, 0
+  if not it then return out end
+  for _, s in ipairs(Book(ctx, it)) do
+    cum = cum + s.u
+    out[#out + 1] = cum
+  end
+  return out
+end
+
+-- Units of `id` you can buy now: everything listed (and fodder you can disenchant); unlimited at a vendor.
+function Planner.Supply(ctx, id)
+  local L = Planner.Data()
+  local it = L and L.items[id]
+  if (ctx.vendor and ctx.vendor[id]) or (it and it.v) then return math.huge end
+  if not it then return 0 end
+  local n = 0
+  for _, s in ipairs(Book(ctx, it)) do n = n + s.u end
+  return n
+end
+
+-- What buying q units of `id` takes, cheapest first. A vendor price (merchant scan, then the pipeline's list) beats
+-- everything: never buy a vendor item on the AH. Otherwise one combined order book is walked cheapest first: every
+-- house's AH listings plus, for an enchanter, disenchant fodder (D-002). A thin cheap source supplies what it holds
+-- and the rest comes from the next one. Returns fills { { u, p, src, house, via }, ... } (src "vendor" | "ah" |
+-- "de"; via = the fodder item), total cost, short (the book holds fewer than q: the rest is priced at its dearest
+-- point and added to that fill), and the fill that took most units in the walk (its source is what UnitPrice names).
+-- nil when nothing sells it.
+function Planner.Fills(ctx, id, q)
+  local L = Planner.Data()
+  local it = L and L.items[id]
+  q = max(1, q or 1)
+  local v = (ctx.vendor and ctx.vendor[id]) or (it and it.v)
+  if v then
+    local f = { u = q, p = v, src = "vendor" }
+    return { f }, v * q, false, f
+  end
+  if not it then return nil end
+  local segs = Book(ctx, it)
+  if #segs == 0 then return nil end
+  local fills, left, cost, top = {}, q, 0, nil
   for _, s in ipairs(segs) do
     if left <= 0 then break end
     local take = min(left, s.u)
-    cost, left, dearest = cost + take * s.p, left - take, max(dearest, s.p)
-    if take > topTake then top, topTake = s, take end
+    cost, left = cost + take * s.p, left - take
+    local f = { u = take, p = s.p, src = s.src, house = s.house, via = s.via }
+    fills[#fills + 1] = f
+    if not top or take > top.u then top = f end
   end
   local short = left > 0
-  if short then
-    for _, s in ipairs(segs) do dearest = max(dearest, s.p) end
-    cost = cost + left * dearest
+  if short then -- every segment was taken whole: the rest goes to the dearest one's source
+    local dear = fills[1]
+    for _, f in ipairs(fills) do if f.p > dear.p then dear = f end end
+    cost = cost + left * dear.p
+    dear.u = dear.u + left
   end
-  return cost / q, top.src, top.house, top.via, short
+  return fills, cost, short, top
+end
+
+-- Price per unit of `id` when buying q units (Fills). Returns unit, src (the source supplying most units), house,
+-- fodder item, short.
+function Planner.UnitPrice(ctx, id, q)
+  local fills, cost, short, top = Planner.Fills(ctx, id, q)
+  if not fills then return nil end
+  if top.src == "vendor" then return top.p, "vendor" end
+  return cost / max(1, q or 1), top.src, top.house, top.via, short
 end
 
 -- Value per unit of `qty` units of an output (D-005). Each house's AH takes at most its demand cap (c<h>: about
 -- three days of sales) at its net-of-cut price (a<h>), best house first; every other unit goes at the floor: the
 -- disenchant value (d<h>, only for an enchanter, and never for no-disenchant items: the pipeline leaves d out) or
 -- the vendor price.
+-- Floor value per unit of an output: vendor, or (for an enchanter) the best disenchant value. Returns value, how
+-- ("vendor" | "de").
+function Planner.Floor(ctx, it)
+  local v, how = it.vs or 0, "vendor"
+  if ctx.deSkill then
+    for _, h in ipairs(Houses(ctx)) do
+      local d = it["d" .. h]
+      if d and d > v then v, how = d, "de" end
+    end
+  end
+  return v, how
+end
+
+-- AH exits of an output, best price first: { { h, a, c }, ... } (a: net per unit; c: units absorbed, D-005). A
+-- bind-on-pickup output has none: the pipeline leaves a/c out (D-008).
+local function AHExits(ctx, it)
+  local ah = {}
+  for _, h in ipairs(Houses(ctx)) do
+    local a, c = it["a" .. h], it["c" .. h]
+    if a and c and c > 0 then ah[#ah + 1] = { h = h, a = a, c = c } end
+  end
+  table.sort(ah, function(x, y)
+    if x.a ~= y.a then return x.a > y.a end
+    return x.h < y.h
+  end)
+  return ah
+end
+
 function Planner.Exit(ctx, id, qty)
   local L = Planner.Data()
   local it = id and L and L.items[id]
   if not it then return 0 end
   qty = max(1, qty or 1)
-  local floorV = it.vs or 0
-  local ah = {}
-  for _, h in ipairs(Houses(ctx)) do
-    if ctx.deSkill then floorV = max(floorV, it["d" .. h] or 0) end
-    local a, c = it["a" .. h], it["c" .. h]
-    if a and c and c > 0 then ah[#ah + 1] = { a = a, c = c } end
-  end
-  table.sort(ah, function(x, y) return x.a > y.a end)
+  local floorV = Planner.Floor(ctx, it)
+  local ah = AHExits(ctx, it)
   local left, value = qty, 0
   for _, s in ipairs(ah) do
     if left <= 0 or s.a <= floorV then break end
@@ -166,6 +238,16 @@ function Planner.CraftCost(ctx, spell, r, crafts)
     end
     return best
   end
+  local cost = Planner.ReagentCost(ctx, r, crafts)
+  if not cost then return nil end
+  if r.o then cost = cost - (r.q or 1) * Planner.Exit(ctx, r.o, (r.q or 1) * crafts) end
+  return cost
+end
+
+-- Reagent cost of one craft of r when making `crafts` of them, each reagent at its cheapest source for the whole
+-- quantity. nil = a reagent can't be priced.
+function Planner.ReagentCost(ctx, r, crafts)
+  crafts = max(1, crafts or 1)
   local cost = 0
   local rg = r.r or {}
   for k = 1, #rg - 1, 2 do
@@ -173,8 +255,108 @@ function Planner.CraftCost(ctx, spell, r, crafts)
     if not unit then return nil end
     cost = cost + rg[k + 1] * unit
   end
-  if r.o then cost = cost - (r.q or 1) * Planner.Exit(ctx, r.o, (r.q or 1) * crafts) end
   return cost
+end
+
+-- Value of crafting r to sell, skill-ups ignored (D-006). n crafts a day earn revenue(n) - n x reagentCost(n):
+-- the output fills the AH houses whose net price beats the floor, best first, each up to one day of its demand
+-- (c / demandDays units), and the rest goes at the floor (vendor, or disenchant for an enchanter). Reagents are
+-- bought cheapest first for n crafts. Revenue is concave and cost convex in n, so the best n is a breakpoint: 1, each
+-- house's cumulative capacity / q, each reagent book step / qty, or the cap: DAY_CRAFTS, the cooldown (86400 / cd),
+-- and the reagents listed now (never below one craft). Returns { spell, r, perCraft, perDay, crafts (per day),
+-- clamped (DAY_CRAFTS reached), sales = { { house = h | how = "vendor"|"de", u = units }, ... }, house (the first
+-- AH house used), how ("ah" when any unit goes to the AH, else the floor), bound (= some AH demand used) } or nil
+-- when an input can't be priced or there is no output item (enchants).
+function Planner.Value(ctx, spell, r)
+  local L = Planner.Data()
+  local it = r.o and L and L.items[r.o]
+  if not it then return nil end
+  local q = r.q or 1
+  local days = L.demandDays or 3
+  local floorV, floorHow = Planner.Floor(ctx, it)
+  local ah = {}
+  for _, s in ipairs(AHExits(ctx, it)) do
+    if s.a > floorV then ah[#ah + 1] = { h = s.h, a = s.a, u = s.c / days } end
+  end
+  local rg = r.r or {}
+  local supply = math.huge
+  for k = 1, #rg - 1, 2 do supply = min(supply, floor(Planner.Supply(ctx, rg[k]) / rg[k + 1])) end
+  local top = min(Planner.DAY_CRAFTS, max(1, supply))
+  if r.cd and r.cd > 0 then top = min(top, 86400 / r.cd) end
+  local function Revenue(n)
+    local left, v, sales = n * q, 0, {}
+    for _, s in ipairs(ah) do
+      if left <= 1e-9 then break end
+      local take = min(left, s.u)
+      v, left = v + take * s.a, left - take
+      sales[#sales + 1] = { house = s.h, u = take }
+    end
+    if left > 1e-9 then
+      v = v + left * floorV
+      sales[#sales + 1] = { how = floorHow, u = left }
+    end
+    return v, sales
+  end
+  local cands, cum = { 1, top }, 0
+  for _, s in ipairs(ah) do
+    cum = cum + s.u
+    cands[#cands + 1] = cum / q
+  end
+  for k = 1, #rg - 1, 2 do
+    for _, b in ipairs(Breaks(ctx, rg[k])) do cands[#cands + 1] = b / rg[k + 1] end
+  end
+  local best, seen = nil, {}
+  for _, n in ipairs(cands) do
+    n = min(n, top)
+    if n > 0 and not seen[n] then
+      seen[n] = true
+      local unit = Planner.ReagentCost(ctx, r, n)
+      if not unit then return nil end
+      local rev, sales = Revenue(n)
+      local profit = rev - n * unit
+      if not best or profit > best.perDay + 1e-9 or (math.abs(profit - best.perDay) <= 1e-9 and n < best.crafts) then
+        best = { perDay = profit, crafts = n, sales = sales }
+      end
+    end
+  end
+  local house = best.sales[1] and best.sales[1].house
+  return { spell = spell, r = r, perCraft = best.perDay / best.crafts, perDay = best.perDay, crafts = best.crafts,
+           clamped = best.crafts >= Planner.DAY_CRAFTS - 1e-9, sales = best.sales, house = house,
+           how = house and "ah" or floorHow, bound = house ~= nil }
+end
+
+-- Today's value of one craft of r (a cooldown's craft): its output at the best exit for one craft minus its reagents
+-- at one craft. Returns value, house (nil: the floor), how ("ah" | "vendor" | "de"); nil when it can't be priced.
+function Planner.OneCraft(ctx, r)
+  local L = Planner.Data()
+  local it = r.o and L and L.items[r.o]
+  local cost = it and Planner.ReagentCost(ctx, r, 1)
+  if not cost then return nil end
+  local q = r.q or 1
+  local floorV, how = Planner.Floor(ctx, it)
+  local best = AHExits(ctx, it)[1]
+  local house
+  if best and best.a > floorV then house, how = best.h, "ah" end
+  return q * Planner.Exit(ctx, r.o, q) - cost, house, how
+end
+
+-- Known recipes of `prof` (ctx.learned, or learned with the profession) that make a profit, best per day first.
+function Planner.Profits(ctx, prof)
+  local L = Planner.Data()
+  local out = {}
+  if not L then return out end
+  for spell, r in pairs(L.recipes) do
+    if r.p == prof and r.o and ((ctx.learned and ctx.learned[spell]) or r.s == "auto") then
+      local v = Planner.Value(ctx, spell, r)
+      if v and v.perCraft > 0 then out[#out + 1] = v end
+    end
+  end
+  table.sort(out, function(a, b)
+    if math.abs(a.perDay - b.perDay) > 1e-9 then return a.perDay > b.perDay end
+    if math.abs(a.perCraft - b.perCraft) > 1e-9 then return a.perCraft > b.perCraft end
+    return a.spell < b.spell
+  end)
+  return out
 end
 
 -- Can recipe r be crafted at skill s? Returns ok, how ("known" | "learn" | "learn~": a trainer visit; ~ = estimated level).

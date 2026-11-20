@@ -97,6 +97,18 @@ Rule: derive routes from the DB2 tables. Use community routes only as a sanity b
 - **Tools:** required tools (rods, Blacksmith Hammer, Mining Pick) live in DB2 `SpellTotems` (`RequiredTotemCategoryID_0/1`), named in `TotemCategory`.
 - **Enchant scrolls:** 179 of 180 enchant recipes have an "Enchant X" scroll item (class 0/6, BoE, stack 20). None has been seen on the AH. Whether an enchant cast with no target makes a scroll is [TODO-INGAME]; it decides whether enchants have a resale exit.
 
+## Recipe cooldowns [DB2 1.60.1.70959; SRC; server behaviour TODO-INGAME]
+- **Where they live:** DB2 `SpellCooldowns` (`RecoveryTime`, `CategoryRecoveryTime`, ms; use `DifficultyID` 0) and `SpellCategories` (`Category`) → `SpellCategory` (name, flags, charges). A cast puts every spell of its category on the cast spell's `CategoryRecoveryTime`.
+- **Forever's profession cooldowns among obtainable recipes:**
+  - Alchemy transmutes share category 310 "Transmute - Alchemy": Arcanite 47 h, the elemental transmutes (Air to Fire, Earth to Life, …) 23 h, Refined Scale of Onyxia 2 h, Elemental Fire 10 min.
+  - Iron to Gold and Mithril to Truesilver have their own 1 h cooldown (no category time), unlike Classic.
+  - Tailoring Mooncloth: own cooldown 95 h.
+  - `SpellCategory` 310 has `Flags` 0 and no charges, so these are fixed durations, not "expires at daily reset".
+  - Not recipes, so not in Athanor's ladder: Salt Shaker (an item use), Engineering gadgets' use cooldowns.
+- **Client read:** `C_TradeSkillUI.GetRecipeCooldown(recipeID)` → `cooldown` (seconds left; nil when ready), `isDayCooldown`, `charges`, `maxCharges`. It's undocumented (P-009). The signature comes from Blizzard's own calls: `U/Blizzard_ProfessionsTemplates/Blizzard_Professions.lua:1571` (`IsRecipeOnCooldown`) and `…/Blizzard_ProfessionsRecipeSchematicForm.lua:568`. No Camelot file overrides either. [SRC] Its secrecy is unknown; Athanor pcalls it and tests every return with `issecretvalue`.
+- `C_Spell.GetSpellCooldown` is `SecretWhenCooldownsRestricted`, so it is secret in any combat (reference/secret-values.md). [SRC]
+- **Whose list is on screen:** `C_TradeSkillUI.IsTradeSkillLinked()`, `IsTradeSkillGuild()`, `IsTradeSkillGuildMember()` and `IsTradeSkillReady()` are undocumented (P-009) but called by `U/Blizzard_ProfessionsTemplates/Blizzard_Professions.lua:281,285,378`; `IsNPCCrafting()` is documented (→ bool). [SRC] A linked, guild or NPC list is not the character's own: don't record cooldowns or known recipes from it (Athanor D-012).
+
 ## Optimiser notes (Athanor D-002)
 - **Cost per skill point:** e(s) = net cost of one craft / P(s). Net cost = reagents at their cheapest source − the output's best exit.
 - **Greedy per point is optimal** when a success gives one point and there are no fixed costs. Fixed costs break separability:

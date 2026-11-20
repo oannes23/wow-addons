@@ -15,6 +15,9 @@ local DEFAULTS = {
   trainerSeen = {},      -- [profession] = highest learn skill a scanned trainer listed (D-003)
   vendor = {},           -- [item] = copper per unit, from merchant visits (Scan.lua)
   log = {},              -- craft log: "time spell skillAtBegin skillAtSuccess" (Scan.lua, D-004)
+  view = "route",        -- panel view: "route" | "profit" | "cooldowns" (D-007)
+  chars = {},            -- ["Name-Realm"] = { name, realm, cd = { [spell] = ready at (server time; -1 unknown) } } (D-009)
+  -- shopping = { at, prof, name, items = { { id, qty, house, src, via }, ... } }: written by the panel (D-010)
 }
 
 local function InitDB()
@@ -44,7 +47,7 @@ local function Say(msg) print("|cffd08a3cAthanor|r: " .. msg) end
 ns.Say = Say
 
 local function Usage()
-  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · debug"])
+  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · view route|profit|cooldowns · cd · cd forget NAME · debug"])
 end
 
 EventUtil.ContinueOnAddOnLoaded(addonName, function()
@@ -73,6 +76,17 @@ SlashCmdList.ATHANOR = function(msg)
   elseif cmd == "trainer" then
     db.includeTrainer = arg ~= "off"
     Say(db.includeTrainer and L["planning with trainer recipes"] or L["planning with known recipes only"])
+  elseif cmd == "view" then
+    if arg ~= "route" and arg ~= "profit" and arg ~= "cooldowns" then return Usage() end
+    db.view = arg
+  elseif cmd == "cd" then
+    local who = arg:match("^forget%s+(.+)$")
+    if who then
+      Say(format(L["forgot %d character(s) named %s"], ns.Scan.Forget(who), who))
+    else
+      ns.Panel.PrintCooldowns(state)
+    end
+    return
   elseif cmd == "debug" then
     if not (state and state.prof) then return Say(L["Open a profession first."]) end
     ns.Panel.Debug(state)

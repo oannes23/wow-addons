@@ -1,4 +1,4 @@
-# Athanor: spec (0.1.0, 2026-11-20)
+# Athanor: spec (0.2.0, 2026-11-20)
 
 > The athanor is the alchemist's furnace: even, patient heat, fed cheaply, that carries the work to completion. Athanor feeds a profession the cheapest fuel that still raises it.
 
@@ -24,6 +24,10 @@ We already hold what a guide lacks:
   - **Mining:** smelting is a craft and raises Mining.
   - **Secondaries:** Cooking and First Aid.
   - **Owner choices (2026-11-20):** buy at both houses; value outputs at their best exit (disenchant, AH net of cut with a flooding haircut, or vendor); show the route in a panel docked to the profession window.
+- **In (v0.2):**
+  - **Profit view:** known recipes whose output sells for more than its reagents, skill-ups ignored, ranked by profit per day (D-006).
+  - **Cooldowns view:** each of your characters' cooldown recipes, when it is ready, and what one craft is worth today (D-009).
+  - **Shopping list for Wuwei:** the route's purchases in `AthanorDB.shopping` (D-010).
 - **Out:**
   - Gathering (Herbalism, Skinning, Mining by node) and Fishing: they level by routes, not by gold.
   - Auto-crafting, crafting queues and any protected call: crafting stays your click in Blizzard's UI.
@@ -49,7 +53,12 @@ None of the needed data is secret. Professions are a "crafting" archetype: ✅ H
 | Open a recipe in the window | `C_TradeSkillUI.OpenRecipe(id)` | default, no HasRestrictions | n/a | — |
 | Trainer learn levels and costs | `GetNumTrainerServices`, `GetTrainerServiceInfo(i)`, `GetTrainerServiceSkillReq(i)`, `GetTrainerServiceCost(i)`; events `TRAINER_SHOW`, `TRAINER_UPDATE` | none | n/a | — |
 | What vendors really sell | `GetMerchantNumItems`, `GetMerchantItemID(i)`, `C_MerchantFrame.GetItemInfo(i)` → `price`, `stackCount`, `numAvailable`, `hasExtendedCost`; events `MERCHANT_SHOW`, `MERCHANT_UPDATE` | none | n/a | limited stock and extended-cost items are ignored |
-| Craft outcomes (skill-up rate fit) | `TRADE_SKILL_CRAFT_BEGIN(recipeSpellID)`; `UNIT_SPELLCAST_SUCCEEDED(unit, castGUID, spellID)` via `RegisterUnitEvent(…, "player")` | UNIT_SPELLCAST_SUCCEEDED: **SecretWhenUnitSpellCastRestricted** | logged only, never displayed | `issecretvalue(unit)`/`(spellID)` tested before any comparison (P-017); a secret cast is dropped |
+| Craft outcomes (skill-up rate fit; cooldown casts, D-009) | `TRADE_SKILL_CRAFT_BEGIN(recipeSpellID)`; `UNIT_SPELLCAST_SUCCEEDED(unit, castGUID, spellID)` via `RegisterUnitEvent(…, "player")` | UNIT_SPELLCAST_SUCCEEDED: **SecretWhenUnitSpellCastRestricted** | logged and used for cooldown times, never displayed raw | `issecretvalue(unit)`/`(spellID)` tested before any comparison (P-017); a secret cast is dropped |
+| Recipe cooldowns (D-009) | `C_TradeSkillUI.GetRecipeCooldown(recipeID)` → `cooldown` (seconds left, nil when ready), `isDayCooldown`, `charges`, `maxCharges`: **undocumented** (P-009; signature from `Blizzard_ProfessionsTemplates/Blizzard_Professions.lua:1571` and `…RecipeSchematicForm.lua:568`, no Camelot override touches it) | **unknown** | n/a (logic) | `pcall`; every return tested with `issecretvalue` before any comparison (P-017); a secret or failed read changes nothing. Casts (above) set the time from the DB2 cooldown as a fallback |
+| Which character this is (D-009, D-010 `char`) | `UnitName("player")`, `GetNormalizedRealmName()` | UnitName: **SecretWhenUnitNameIdentityRestricted**; realm: none | n/a | both `pcall`ed and tested with `issecretvalue` first; a secret or missing name or realm gives no key and records nothing |
+| Someone else's recipes on screen (D-012) | `C_TradeSkillUI.IsTradeSkillLinked()`, `IsTradeSkillGuild()`, `IsTradeSkillGuildMember()` (undocumented, P-009; called by `Blizzard_ProfessionsTemplates/Blizzard_Professions.lua:281,378`); `IsNPCCrafting()` → bool (documented) | unknown / none | n/a | each feature-detected, `pcall`ed, secret-tested; only a plain `true` counts |
+| Profession data loaded (D-009) | `C_TradeSkillUI.IsTradeSkillReady()` (undocumented, P-009; `Blizzard_Professions.lua:285`) | unknown | n/a | `pcall` + `issecretvalue`; gates whether a bare "ready" read may shorten a stored cooldown |
+| Server clock | `GetServerTime()` | none | n/a | cooldown ready times and the shopping list's `at` are server time |
 | Profession window open/close and updates | events `TRADE_SKILL_SHOW`, `TRADE_SKILL_CLOSE`, `TRADE_SKILL_LIST_UPDATE` (UniqueEvent), `SKILL_LINES_CHANGED`; `ProfessionsFrame` OnShow/OnHide hooks | none | n/a | `Blizzard_Professions` is LoadOnDemand: hook via `EventUtil.ContinueOnAddOnLoaded("Blizzard_Professions", …)` |
 
 ## Forever-specific considerations (reference/forever-vs-mainline.md)
@@ -88,15 +97,38 @@ A panel docked to the right of `ProfessionsFrame`, shown while it is open, for t
   - `/athanor target N`: plan to skill N instead of the cap;
   - `/athanor house both|horde|blackwater`: which houses to buy from;
   - `/athanor trainer on|off`: plan with unlearned trainer recipes;
+  - `/athanor view route|profit|cooldowns`: switch the panel's view;
+  - `/athanor cd`: print your characters' cooldowns to chat (all of them);
+  - `/athanor cd forget NAME`: drop a character's cooldown records (name or Name-Realm);
   - `/athanor debug`: prints the route's first 12 steps to chat.
 - **Learn markers:** `learn at trainer` when a trainer visit recorded the learn skill; `learn at trainer (~level)` when it is estimated (D-003).
 - **Disenchant steps** name a cheap fodder item to buy instead of a reagent line.
+- **View switch (D-007):** three buttons under the header: **Route** (above), **Profit**, **Cooldowns**. `/athanor view route|profit|cooldowns` does the same; the choice is saved.
+
+Profit and Cooldowns (illustrative numbers):
+```
+ Profit: 3 known recipes beat their reagents (per day: one day of AH sales)
+ ■ Transmute: Arcanite  +17s/craft · ~8s 50c/day (0.5 crafts)                [Open]
+      sell: Horde · cooldown 2d 0h · Thorium Bar (Horde), Arcane Crystal (Blackwater)
+ ■ Bound Elixir  +6c/craft · ~6s/day (100+ crafts) · no AH demand             [Open]
+      sell: vendor (BoP) · Empty Vial (vendor)
+ ■ Minor Healing Potion  +7c/craft · ~85c/day (12.5 crafts)                  [Open]
+      sell: Horde, Blackwater · Peacebloom (Horde), Silverleaf (Horde), Empty Vial (vendor)
+ ─────────
+ Cooldowns: 1 ready of 3, across your characters
+ ■ Alt  Mooncloth  ready
+      today +12s (Horde)
+ ■ Me  Transmute: Arcanite (+1 sharing it)  in 2h 0m                          [Open]
+      today +17s (Horde)
+```
+- **Profit rows:** profit per craft and per day (with the crafts per day; `100+` when the daily clamp applies), every exit that takes a share (houses best first, then vendor or disenchant), `(BoP)` for bind-on-pickup outputs, the cooldown if any, each reagent's cheapest source. "No AH demand" marks an output that only sells to a vendor or as disenchant materials. The header says `top 9` when more recipes qualify.
+- **Cooldown rows:** one per character and cooldown (a shared category such as the transmutes is one row: `(+N sharing it)`), `ready` / `in 5h 12m` / `unreadable: a craft sets it`, and the best value today among the recipes of that cooldown. **Open** appears only for this character's recipes of the profession on screen. The panel shows 9 and says `+N more: /athanor cd`; `/athanor cd` prints every row in chat, with the window closed too.
 
 ## Data contract: `Data/Ladder.lua` (generated by `wowf-analysis export-addon`, gitignored)
-Flat arrays keep the file small (~630 KB) and fast to load.
+Flat arrays keep the file small (~650 KB; cap 1.5 MB in cli.py) and fast to load.
 ```lua
 ns.LADDER = {
-  generated = "…Z", build = "1.60.1.70959", houses = { 114, 117 },
+  generated = "…Z", build = "1.60.1.70959", houses = { 114, 117 }, demandDays = 3,  -- days of sales c<h> covers
   prices = { [114] = "…Z", [117] = "…Z" },                -- snapshot time per house
   professions = { [333] = "Enchanting", … },
   de = { [114] = { cum, net, item, skill, … }, … },        -- Disenchant: cumulative fodder count, net copper per cast, item, DE skill
@@ -105,22 +137,31 @@ ns.LADDER = {
                s = "auto" | "trainer" | "item", l = 1,     -- source; l = learn skill when known (item recipes: RequiredSkillRank)
                o = itemID, q = 1,                          -- output and quantity; nil for enchants
                r = { item, qty, item, qty, … },            -- reagents
-               t = { "Runed Copper Rod" } },               -- tools
+               t = { "Runed Copper Rod" },                 -- tools
+               cd = 82800, cc = 310 },                     -- cooldown seconds; shared category (D-009); both absent if none
   },
   items = {
     [10940] = { n = "Strange Dust", v = 0,                 -- v: vendor buy price (vendor items are never priced from the AH)
                 vs = 0,                                    -- vendor sell price
                 [114] = { cum, price, … },                 -- AH depth ladder (cumulative units, unit price)
                 f114 = { cum, effPrice, fodderItem, skill, … },  -- buy-and-disenchant ladder
-                a114 = 0, c114 = 0,                        -- AH exit: net of cut × 0.85, absorbs c units (3 days of sales)
-                d114 = 0 },                                -- disenchant value per unit; absent for no-disenchant items
+                a114 = 0, c114 = 0,                        -- AH exit (D-011): net of cut and lost deposits; you can move c units (your share of demandDays of sales)
+                d114 = 0,                                  -- disenchant value per unit; absent for no-disenchant items
+                b = 1,                                     -- output binds on pickup: never an AH exit (D-008)
+                y = { mat, hundredths, … } },              -- fodder items only: expected units of each mat per disenchant (D-010)
   },
 }
 ```
 All money is integer copper. A missing key means not available there.
 
 ## Data model (SavedVariables `AthanorDB`)
-`{ version = 1, shown, includeTrainer, house = "both"|114|117, target = { [prof] = N }, trainer = { [spell] = { skill, cost, level, at } }, trainerSeen = { [prof] = skill }, vendor = { [item] = copper }, log = { "time spell skillBefore skillAfter", … } }` (log capped at 5000 lines).
+`{ version = 1, shown, includeTrainer, house = "both"|114|117, target = { [prof] = N }, trainer = { [spell] = { skill, cost, level, at } }, trainerSeen = { [prof] = skill }, vendor = { [item] = copper }, log = { "time spell skillBefore skillAfter", … }, view = "route"|"profit"|"cooldowns", chars = { ["Name-Realm"] = { name, realm, cd = { [spell] = readyAt } } }, shopping = { … } }` (log capped at 5000 lines). `readyAt` is server time; -1 = known, not read yet. SavedVariables are account-wide, so `chars` spans your characters.
+
+### Shopping-list contract (D-010; read by Wuwei, keep this shape)
+```lua
+AthanorDB.shopping = { at = GetServerTime(), prof = 333, name = "Enchanting", char = "Name-Realm",
+  items = { { id = itemID, qty = unitsToBuy, house = 114 | 117 | nil, src = "ah" | "de" | "vendor", via = fodderItemID | nil }, … } }
+```
 
 ## Open questions / in-game verification
 - [ ] [TODO-INGAME] The panel appears beside the profession window, follows tab switches (Enchanting ↔ Tailoring), and hides with it.
@@ -132,10 +173,25 @@ All money is integer copper. A missing key means not available there.
 - [ ] [TODO-INGAME] Crafting appends one log line per craft; Create All logs each craft.
 - [ ] [TODO-INGAME] Disenchant at skill < 20 gives points (orange) and the DE skill gate on fodder (DB2 says 0; classic bands applied).
 - [ ] [TODO-RESEARCH] Fit the yellow/green rate from the craft log after ~200 crafts (D-004).
+- [ ] [TODO-INGAME] The Route / Profit / Cooldowns buttons switch the view; the choice survives `/reload`.
+- [ ] [TODO-INGAME] `GetRecipeCooldown` on Forever: with Alchemy open after a transmute, `/dump C_TradeSkillUI.GetRecipeCooldown(17187)` returns seconds left (not nil) and the Cooldowns view says `in …` matching the recipe page's "Cooldown remaining". `/dump issecretvalue(C_TradeSkillUI.GetRecipeCooldown(17187))` is false out of combat.
+- [ ] [TODO-INGAME] DB2 cooldowns hold on the server: transmutes share one cooldown (category 310: a transmute puts the others on cooldown too), Mooncloth ~4 days (DB2 says 95 h).
+- [ ] [TODO-INGAME] A second character's cooldowns appear after you open its profession window once (`/dump AthanorDB.chars`). `/athanor cd forget NAME` removes one.
+- [ ] [TODO-INGAME] `/dump C_TradeSkillUI.IsTradeSkillReady()` is true with your profession open. Right after a transmute, the Cooldowns row says `in 23h …`/`in 1d 22h`, not `ready`, also after `/reload`.
+- [ ] [TODO-INGAME] Linking another player's profession (or a guild/NPC crafting list) writes nothing: `AthanorDB.shopping.at` and `AthanorDB.chars` don't change, no craft-log line.
+- [ ] [TODO-INGAME] `/dump AthanorDB.shopping` after opening a profession lists the route's purchases with houses, sources and `char`; buying a reagent with the window closed lowers its `qty` (bag update). Wuwei's Shop tab reads it.
+- [ ] [TODO-INGAME] A Profit row's Open selects the recipe; a bind-on-pickup product is labelled `(BoP)` and sells at vendor or disenchant.
 
 ## Decisions
 - D-001 (2026-11-20): **Planner in the addon, prices in the pipeline.** The route depends on your skill and known recipes, which only the client knows, and changes at every skill-up. Exporting your recipe list to the pipeline and back would make the plan a /reload behind. The planner is a per-skill-point argmin over at most a few hundred recipes: deterministic, testable offline, cheap. All pricing judgement (depth, vendor reagents, fodder, exit haircuts) stays in the pipeline.
 - D-002 (2026-11-20): **Score and route.** For each skill point the planner picks the eligible recipe minimising expected cost per point: cost / P for a cost, the cost itself for a profit (a profit is earned per craft, not per point, so it isn't divided by P), ties to the higher P. Consecutive points with the same winner merge into one step. P = 1 at orange, (grey − s)/(grey − yellow) at yellow/green, 0 at grey. Reagent prices depend on the quantity bought, so the planner runs twice: the second pass prices each reagent at the quantity the first pass planned. Buying walks one combined order book, cheapest first: each house's AH listings plus, for an enchanter, buy-and-disenchant fodder whose DE skill gate you meet. Vendor-sold reagents are always priced at the vendor (a listed Copper Rod on the AH is a trap).
 - D-003 (2026-11-20): **Learn levels.** DB2 doesn't carry trainer learn levels, and recipes with no teaching item can't be told apart from quest or drop recipes. A trainer visit records each service's learn skill and cost (exact: `learn`). Until then, the estimate is yellow − (grey − yellow), floored at 1 (`learn~`). A scanned trainer that listed recipes up to skill S and didn't list a recipe estimated ≤ S rules that recipe out. Without a visit, high-end routes may name drop patterns (e.g. late Tailoring); visit a trainer once per tier.
 - D-004 (2026-11-20): **Craft log.** One line per successful craft: time, spell, skill before and after. It is never shown in game; the pipeline fits the real yellow/green skill-up rate from it later. The cast event can carry secrets, so it is tested with issecretvalue first.
-- D-005 (2026-11-20): **Exits are demand-capped.** A levelling run makes far more of an output than the AH buys. Each house's AH exit (net of cut × 0.85) covers at most three days of that item's sales. The rest is valued at the floor: disenchant (enchanters only; no-disenchant items such as the enchanting wands have none, ItemSparse Flags_0 & 0x8000) or vendor. Before this, levelling routes showed impossible profits from flooding thin markets.
+- D-005 (2026-11-20; exit price and volume superseded by D-011): **Exits are demand-capped.** A levelling run makes far more of an output than the AH buys. Each house's AH exit (net of cut × 0.85) covers at most three days of that item's sales. The rest is valued at the floor: disenchant (enchanters only; no-disenchant items such as the enchanting wands have none, ItemSparse Flags_0 & 0x8000) or vendor. Before this, levelling routes showed impossible profits from flooding thin markets.
+- D-006 (2026-11-20, revised after review): **Profit view: the best daily quantity, not the whole day or nothing.** Known recipes only (learned, or learned with the profession), any colour: skill-ups are ignored. Enchants are excluded: they make no item, and whether an enchant scroll can be made and sold is unverified. For n crafts a day, profit(n) = revenue(n) − n × reagent cost(n). Revenue fills the AH houses whose net price (a<h>) beats the floor, best first, each up to one day of what you can move there (c<h> / demandDays), and sends the rest to the floor (vendor, or disenchant for an enchanter). Reagents are bought cheapest first for n crafts (the route's order book). Revenue is concave and cost convex in n, so the best n is at a breakpoint: 1, each house's cumulative capacity ÷ q, each reagent book step ÷ qty, or the cap. The cap is the smallest of DAY_CRAFTS (100: past that the row says `100+ crafts`), the cooldown (86400 / cd) and the crafts the reagents listed now can supply (never below one). Ties go to fewer crafts. Per craft = profit(n) / n; rows rank by profit per day, then per craft. Why: the first version priced a whole day of demand or nothing, so a recipe profitable at 5 crafts vanished when 12 weren't, and a profitable vendor or disenchant floor was ignored once any house counted. Selling past the demand only lowers the price (D-005/D-011), which the house capacities encode.
+- D-007 (2026-11-20): **One panel, three views.** Route, Profit and Cooldowns share the docked panel and its rows; buttons under the header switch them and the choice is saved (`view`). The route is computed on every refresh whatever the view, because the shopping list (D-010) follows the route, not what's on screen. No new frames hooked; still only `OpenRecipe`.
+- D-008 (2026-11-20): **Bind-on-pickup outputs never get an AH exit.** ItemSparse `Bonding` = 1. Before 0.2.0 the pipeline was right only by accident: a BoP item has no listings, so no price, so no exit. Now `skillup.ah_exit` refuses one for a BoP output and `ladder_lua` drops any a/c it is handed for one (tested both ways), and the item carries `b = 1` so the Profit view can say `(BoP)`. Vendor and disenchant values stay: BoP items can be vendored and disenchanted.
+- D-009 (2026-11-20, revised after review): **Cooldowns: DB2 for the length, the client for the state, per character.** The pipeline exports each recipe's cooldown (`cd`, seconds: the longer of SpellCooldowns `RecoveryTime` and `CategoryRecoveryTime`) and shared category (`cc`: SpellCategories `Category`, only when a category time applies). In game, on every `TRADE_SKILL_LIST_UPDATE` of your own profession (D-012), each known cooldown recipe is read with `C_TradeSkillUI.GetRecipeCooldown` (what Blizzard's own crafting page uses; undocumented, so pcalled and every return secret-tested, P-009/P-017): ready = now + seconds left, ready now when a charge is left. A bare nil ("ready") is weaker evidence: it may move a stored future time earlier only after the API has returned a running cooldown this session or while `IsTradeSkillReady()` is true, and never within 10 s of a cast; otherwise a missing answer would erase the cast's record. A craft's `UNIT_SPELLCAST_SUCCEEDED` (secret-tested) sets now + cd for the spell and every known spell of its category. Records of the open profession's recipes missing from a non-empty known list are pruned; `/athanor cd forget NAME` drops a character. Records live in account-wide `AthanorDB.chars["Name-Realm"]` (your own characters, local only); a secret or missing name or realm records nothing. The view shows one row per character and category (or lone spell): the category's latest ready time, its best value today (one craft at its best exit minus reagents, losses shown), and the header counts cooldowns, not recipes. Not `C_Spell.GetSpellCooldown`: it is SecretWhenCooldownsRestricted (secret in any combat) and unverified for trade spells. A character's cooldowns are known only after its profession window has been opened once (or a craft seen).
+- D-010 (2026-11-20, revised after review): **Shopping list for Wuwei.** `AthanorDB.shopping` (shape above; contract shared with Wuwei: additive changes only) is rewritten on every panel refresh with your own profession on screen (any view), and on every bag change after the window closes, from the last own profession seen, so buying at the AH shrinks it. `char` = `UnitName("player") .. "-" .. GetNormalizedRealmName()` (both secret-tested) lets Wuwei show it only to the character it was planned for. Items: per reagent, the units the route's visible steps (the first 9) need beyond your bags and bank (`GetItemCount(id, true)`, consumed step by step as the route text does), summed over the steps, then bought in one cheapest-first walk of the combined book (`Planner.Fills`), one entry per (id, src, house, via). `qty` is always what you buy: for `src = "de"` it counts the fodder items `via` to buy at `house` and disenchant for `id` (units of `id` ÷ the expected yield per disenchant, rounded up). A "de" fill whose fodder yield is unknown can't be counted in fodder items, so its units are listed as `"ah"` with no house (buy `id` anywhere). Vendor entries have no house; an item nothing sells is `"ah"` with no house. Disenchant steps add nothing (their fodder is a choice among items, not a reagent). An empty route writes an empty list. A harness test feeds the list through Wuwei's `Shop.Read`/`Shop.Build`.
+- D-011 (2026-11-20): **One exit model for every addon: the share you can sell, net of deposits.** `a<h>` and `c<h>` now come from the pipeline's shared `demand.py` (also used by Appraiser) instead of a local 0.85 haircut over three days of sales. `c<h> = demand.cap(perDay10)`: DEMAND_SHARE (0.25) of DEMAND_DAYS (3) days of inferred sales, at least one unit when any sale was seen. `a<h> = demand.ah_net(price, vendor, house)`: the sale price net of the cut, minus the deposits expected to be lost to expiries before a sale (`deposit_cost_per_sale` at the realised sell-through), 0 when that isn't positive (P-014). `demandDays` is exported from `demand.DEMAND_DAYS`. Why: inferred demand counts vanished listings, which still include cancels, reposts and expiries; one seller gets a share of the market, not all of it; and on Blackwater the deposit can eat the margin, so it is part of the exit price. DEMAND_SHARE is speculative until Wuwei's ledger calibrates sell-through. The BoP guard (D-008) stays.
+- D-012 (2026-11-20): **Someone else's recipes write nothing.** A linked profession, a guild's list or an NPC's crafting (`IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting`; feature-detected, pcalled, secret-tested, only a plain `true` counts) still shows a plan, but writes no cooldowns, shopping list or craft-log line, and doesn't replace the remembered own profession. Why: those lists aren't this character's known recipes, so cooldowns would be attributed to the wrong character and the shopping list would plan someone else's route.

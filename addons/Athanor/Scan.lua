@@ -1,14 +1,15 @@
 -- Reads the client: the open profession (skill, cap, known recipes), trainer services (learn levels: not in the
--- client tables, D-003), merchants (which reagents vendors really sell), and a craft log to fit the skill-up rate
--- (D-004). Read-only; no protected calls.
+-- client tables, D-003), merchants (which reagents vendors really sell), a craft log to fit the skill-up rate
+-- (D-004), and when each character's recipe cooldowns are ready (D-009). Read-only; no protected calls.
 local _, ns = ...
 
-local type, pairs, ipairs, floor, max, time, format = type, pairs, ipairs, math.floor, math.max, time, string.format
+local type, pairs, ipairs, next, floor, max, time, format, pcall = type, pairs, ipairs, next, math.floor, math.max, time, string.format, pcall
 
 local Scan = {}
 ns.Scan = Scan
 
 Scan.LOG_MAX = 5000
+Scan.CAST_GRACE = 10 -- seconds after a cast in which a "ready" read is taken as the client lagging (D-009)
 
 local function Ladder() return ns.LADDER end
 
@@ -52,7 +53,23 @@ local function RefreshLearned(prof)
   return known
 end
 
--- The open profession: { prof, skill, max, learned, enchanting } or nil when no profession window is open.
+-- Is the profession window showing someone else's recipes: a linked profession, a guild's list, or an NPC's crafting
+-- (D-012)? Such a view writes no cooldowns, shopping list or craft log. The four are undocumented C functions (P-009)
+-- that Blizzard's own Blizzard_ProfessionsTemplates calls; each is feature-detected, pcalled and secret-tested.
+local FOREIGN = { "IsTradeSkillLinked", "IsTradeSkillGuild", "IsTradeSkillGuildMember", "IsNPCCrafting" }
+function Scan.Foreign()
+  local T = C_TradeSkillUI
+  for _, fn in ipairs(FOREIGN) do
+    local f = T and T[fn]
+    if f then
+      local ok, v = pcall(f)
+      if ok and not (issecretvalue and issecretvalue(v)) and v == true then return true end
+    end
+  end
+  return false
+end
+
+-- The open profession: { prof, skill, max, learned, enchanting, foreign } or nil when no profession window is open.
 function Scan.State()
   local T = C_TradeSkillUI
   if not (T and T.GetBaseProfessionInfo) then return nil end
@@ -64,7 +81,7 @@ function Scan.State()
   local learned = learnedCache[prof] or RefreshLearned(prof)
   local enchanting = prof == 333 and info.skillLevel or Scan.SkillOf(333)
   return { prof = prof, skill = info.skillLevel or 0, max = info.maxSkillLevel or 0, learned = learned,
-           enchanting = enchanting, name = Ladder().professions[prof] }
+           enchanting = enchanting, name = Ladder().professions[prof], foreign = Scan.Foreign() }
 end
 
 -- Trainer: map each service to a recipe by name within the trainer's profession; keep its learn skill and cost.
@@ -108,19 +125,151 @@ function Scan.Merchant()
   return n
 end
 
+-- This character's key ("Name-Realm": UnitName("player") .. "-" .. GetNormalizedRealmName(), the key Wuwei matches
+-- AthanorDB.shopping.char with), name and realm, or nil when either can't be read. UnitName is
+-- SecretWhenUnitNameIdentityRestricted: both are tested with issecretvalue before any use (P-017).
+local function Readable(v)
+  return not (issecretvalue and issecretvalue(v)) and type(v) == "string" and v ~= ""
+end
+function Scan.CharKey()
+  local ok, name = pcall(UnitName, "player")
+  if not (ok and Readable(name)) then return nil end
+  local ok2, realm = false, nil
+  if GetNormalizedRealmName then ok2, realm = pcall(GetNormalizedRealmName) end
+  if not (ok2 and Readable(realm)) then return nil end
+  return name .. "-" .. realm, name, realm
+end
+
+local function Char()
+  local db = ns.db
+  local key, name, realm = Scan.CharKey()
+  if not (db and key) then return nil end
+  local c = db.chars[key]
+  if not c then
+    c = { name = name, realm = realm, cd = {} }
+    db.chars[key] = c
+  end
+  return c, key
+end
+Scan.Char = Char
+
+-- Seconds until a recipe's cooldown is ready, from the client: 0 = ready, nil = unreadable; second return: the
+-- answer came from a number (a running cooldown or charges), not from a bare nil. GetRecipeCooldown is undocumented
+-- (P-009): signature from Blizzard_ProfessionsTemplates (cooldown, isDayCooldown, charges, maxCharges; cooldown nil
+-- when ready), secrecy unknown, so it is pcalled and every return is tested for secrets before any comparison.
+Scan.numberSeen = false -- GetRecipeCooldown has returned a running cooldown this session (D-009)
+
+function Scan.ReadCooldown(spell)
+  local T = C_TradeSkillUI
+  if not (T and T.GetRecipeCooldown) then return nil end
+  local ok, cd, _, charges, maxCharges = pcall(T.GetRecipeCooldown, spell)
+  if not ok then return nil end
+  if issecretvalue and (issecretvalue(cd) or issecretvalue(charges) or issecretvalue(maxCharges)) then return nil end
+  if type(maxCharges) == "number" and maxCharges > 0 and type(charges) == "number" and charges > 0 then return 0, true end
+  if cd == nil then return 0, false end
+  if type(cd) ~= "number" then return nil end
+  Scan.numberSeen = true
+  return max(0, cd), true
+end
+
+-- Is the open profession's data loaded (undocumented, P-009; Blizzard_Professions.lua:285 calls it)?
+local function TradeSkillReady()
+  local f = C_TradeSkillUI and C_TradeSkillUI.IsTradeSkillReady
+  if not f then return false end
+  local ok, v = pcall(f)
+  return ok and not (issecretvalue and issecretvalue(v)) and v == true
+end
+
+local castAt = {} -- [spell] = server time this session's cast put it on cooldown
+
+-- Cooldown recipes of the open profession that this character knows: when each is ready, in server time (-1: known,
+-- the read failed). A read from a number always counts. A bare "ready" (nil) read may move a stored future time
+-- earlier only once the API has shown a running cooldown this session or the profession's data is loaded
+-- (IsTradeSkillReady), and never within CAST_GRACE seconds of a cast. Records of this profession's recipes missing from a non-empty `learned` are dropped
+-- (unlearned, or another character's list). Returns the number of cooldown recipes read.
+function Scan.Cooldowns(prof, learned)
+  local Ld = Ladder()
+  local c = Char()
+  if not (Ld and c and learned) then return 0 end
+  if next(learned) then
+    for spell in pairs(c.cd) do
+      local r = Ld.recipes[spell]
+      if r and r.p == prof and not learned[spell] then c.cd[spell] = nil end
+    end
+  end
+  local now, n = GetServerTime(), 0
+  local trusted = Scan.numberSeen or TradeSkillReady()
+  for spell in pairs(learned) do
+    local r = Ld.recipes[spell]
+    if r and r.cd and r.p == prof then
+      local left, number = Scan.ReadCooldown(spell)
+      if left then
+        local stored = c.cd[spell] or -1
+        local fresh = castAt[spell] and now - castAt[spell] < Scan.CAST_GRACE
+        local shortens = stored > now and now + left < stored
+        if not shortens or number or (trusted and not fresh) then c.cd[spell] = now + left end
+      elseif c.cd[spell] == nil then
+        c.cd[spell] = -1
+      end
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- /athanor cd forget <name>: drop a character's cooldown records (name or Name-Realm, any case). Returns how many.
+function Scan.Forget(name)
+  local db = ns.db
+  if not (db and type(name) == "string" and name ~= "") then return 0 end
+  name = name:lower()
+  local n = 0
+  for key, c in pairs(db.chars) do
+    if key:lower() == name or (type(c.name) == "string" and c.name:lower() == name) then
+      db.chars[key] = nil
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- A cast of a cooldown recipe: it, and every known recipe sharing its category, is ready after the cast spell's
+-- cooldown (DB2 SpellCategories; the client read replaces this when the window next updates).
+function Scan.CooldownCast(spell)
+  local Ld = Ladder()
+  local r = Ld and Ld.recipes[spell]
+  if not (r and r.cd) then return end
+  local s = Scan.State()
+  if s and s.foreign then return end -- an NPC's or another player's recipe, not this character's cooldown (D-012)
+  local c = Char()
+  if not c then return end
+  local now = GetServerTime()
+  local at = now + r.cd
+  castAt[spell], c.cd[spell] = now, at
+  if r.cc then
+    for other, t in pairs(c.cd) do
+      local o = Ld.recipes[other]
+      if other ~= spell and o and o.cc == r.cc then
+        castAt[other], c.cd[other] = now, max(t, at)
+      end
+    end
+  end
+end
+
 -- Craft log (D-004): one line per completed craft, "time spell skillAtBegin skillAtSuccess". Whether a craft gave a
 -- point is resolved offline from the next line's skill; the pipeline fits the yellow/green rate from it.
 local pending
 
 function Scan.CraftBegin(spell)
   local s = Scan.State()
-  if type(spell) ~= "number" or not s then pending = nil return end
+  if (issecretvalue and issecretvalue(spell)) or type(spell) ~= "number" or not s or s.foreign then pending = nil return end
   pending = { spell = spell, skill = s.skill }
 end
 
 function Scan.CraftSucceeded(unit, spell)
   if issecretvalue and (issecretvalue(unit) or issecretvalue(spell)) then return end -- test secrets first (P-017)
-  if unit ~= "player" or not pending or spell ~= pending.spell then return end
+  if unit ~= "player" then return end
+  if type(spell) == "number" then Scan.CooldownCast(spell) end
+  if not pending or spell ~= pending.spell then return end
   local s = Scan.State()
   local log = ns.db.log
   log[#log + 1] = format("%d %d %d %d", time(), spell, pending.skill, s and s.skill or -1)
@@ -140,6 +289,11 @@ function Scan.Init()
   f:SetScript("OnEvent", function(_, event, a1, _, a3)
     if event == "TRADE_SKILL_LIST_UPDATE" or event == "SKILL_LINES_CHANGED" then
       for k in pairs(learnedCache) do learnedCache[k] = nil end
+      local s = Scan.State()
+      if s and not s.foreign then
+        Scan.Cooldowns(s.prof, s.learned)
+        if ns.Panel then ns.Panel.Remember(s) end
+      end
       if ns.Panel then ns.Panel.Refresh() end
     elseif event == "TRAINER_SHOW" or event == "TRAINER_UPDATE" then
       Scan.Trainer()

@@ -1,15 +1,19 @@
--- Panel beside the profession window (SPEC UX): header (skill, totals, price age), then the route's steps, two lines
--- each: what to craft and its cost per point, then what to buy and where. Writes no Blizzard frame state; Open only
--- calls C_TradeSkillUI.OpenRecipe.
+-- Panel beside the profession window (SPEC UX): header (skill, totals, price age), a view switch (D-007), then rows
+-- of two lines. Route: the route's steps (what to craft and its cost per point, then what to buy and where). Profit:
+-- known recipes that sell for more than their reagents (D-006). Cooldowns: your characters' cooldown recipes (D-009).
+-- Each refresh writes the route's shopping list to AthanorDB.shopping for Wuwei (D-010). Writes no Blizzard frame
+-- state; Open only calls C_TradeSkillUI.OpenRecipe.
 local _, ns = ...
 local L = ns.L
 
-local format, floor, ceil, ipairs, type, max, min = string.format, math.floor, math.ceil, ipairs, type, math.max, math.min
+local format, floor, ceil, ipairs, pairs, type, max, min = string.format, math.floor, math.ceil, ipairs, pairs, type, math.max, math.min
 
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH, TOP, STEP_H, MAX_STEPS = 360, 58, 34, 9
+local WIDTH, TOP, STEP_H, MAX_STEPS = 360, 80, 34, 9
+local VIEWS = { "route", "profit", "cooldowns" }
+local VIEW_LABEL = { route = "Route", profit = "Profit", cooldowns = "Cooldowns" }
 local HOUSE = { [114] = "Horde", [117] = "Blackwater" }
 local COLOUR = { orange = "ffff8040", yellow = "ffffff00", green = "ff40c040", grey = "ff808080" }
 
@@ -91,6 +95,187 @@ function Panel.HeaderText(state, steps, totals, target)
   return h1, h2, L["prices"] .. " " .. table.concat(ages, " · ")
 end
 
+-- Expected units of `mat` from disenchanting one `via` (the ladder's y: hundredths), or nil when unknown.
+local function Yield(via, mat)
+  local it = via and ns.LADDER and ns.LADDER.items[via]
+  local y = it and it.y
+  if type(y) ~= "table" then return nil end
+  for k = 1, #y - 1, 2 do
+    if y[k] == mat and y[k + 1] > 0 then return y[k + 1] / 100 end
+  end
+  return nil
+end
+
+-- The shopping list over the route's first `n` steps (D-010): per reagent, the units beyond your bags summed over the
+-- steps, then bought cheapest first across sources (Planner.Fills), one entry per (id, src, house, via). qty is what
+-- you buy: units of `id`, or for src "de" the fodder items `via` to disenchant (units of id / expected yield, rounded
+-- up). A "de" fill whose yield is unknown can't be counted in fodder, so its units are listed as "ah" with no house
+-- (buy `id` anywhere). Disenchant steps add nothing (their fodder is a choice of items, not a reagent). An item
+-- nothing sells is listed as "ah" with no house.
+function Panel.ShoppingList(ctx, steps, have, n)
+  local P = ns.Planner
+  local used, need, order = {}, {}, {}
+  for i = 1, min(#steps, n or #steps) do
+    for _, b in ipairs(P.Shopping(ctx, steps[i], have, used)) do
+      if b.buy > 0 then
+        if not need[b.id] then order[#order + 1] = b.id end
+        need[b.id] = (need[b.id] or 0) + b.buy
+      end
+    end
+  end
+  local out, byKey = {}, {}
+  for _, id in ipairs(order) do
+    local fills = P.Fills(ctx, id, need[id]) or { { u = need[id], src = "ah" } }
+    for _, f in ipairs(fills) do
+      local src, house, via = f.src, f.house, f.via
+      if src == "de" and not Yield(via, id) then src, house, via = "ah", nil, nil end
+      local key = format("%d:%s:%s:%s", id, src, tostring(house), tostring(via))
+      local e = byKey[key]
+      if not e then
+        e = { id = id, qty = 0, house = house, src = src, via = via }
+        byKey[key] = e
+        out[#out + 1] = e
+      end
+      e.qty = e.qty + f.u
+    end
+  end
+  for _, e in ipairs(out) do
+    local y = e.src == "de" and Yield(e.via, e.id)
+    if y then e.qty = ceil(e.qty / y - 1e-9) end
+  end
+  return out
+end
+
+-- Write the shopping-list contract (D-010; Wuwei reads it, keep the shape; `char` added for Wuwei to match the
+-- character). Never for a linked, guild or NPC profession view (D-012).
+function Panel.WriteShopping(state, ctx, steps)
+  if not ns.db or state.foreign then return end
+  ns.db.shopping = { at = GetServerTime(), prof = state.prof, name = state.name, char = ns.Scan.CharKey(),
+                     items = Panel.ShoppingList(ctx, steps, Have, MAX_STEPS) }
+end
+
+-- The last own profession state seen, so bag changes keep the shopping list current after the window closes (D-010).
+function Panel.Remember(state)
+  if state and not state.foreign then Panel.last = state end
+end
+
+function Panel.ShopFromLast()
+  local s = Panel.last
+  if not (s and ns.LADDER and ns.db) then return end
+  local ctx, steps = Panel.Compute(s)
+  Panel.WriteShopping(s, ctx, steps)
+end
+
+local function Where(house, how)
+  if how == "ah" then return L[HOUSE[house]] or tostring(house) end
+  if how == "de" then return L["disenchant"] end
+  return L["vendor"]
+end
+
+local function Duration(sec)
+  if sec >= 86400 then return format("%dd %dh", floor(sec / 86400), floor(sec / 3600) % 24) end
+  if sec >= 3600 then return format("%dh %dm", floor(sec / 3600), floor(sec / 60) % 60) end
+  return format("%dm", max(1, ceil(sec / 60)))
+end
+
+-- Rows of the views (pure; tests call them): { a = line 1, b = line 2, spell = recipe to Open or nil }.
+function Panel.RouteRows(ctx, steps)
+  local rows, used = {}, {}
+  for i = 1, min(#steps, MAX_STEPS) do
+    local st = steps[i]
+    local a, b = Panel.StepText(ctx, st, used)
+    rows[i] = { a = a, b = b, spell = (st.how == "known" and st.spell ~= ns.Planner.DISENCHANT) and st.spell or nil }
+  end
+  return rows
+end
+
+function Panel.ProfitRows(ctx, state)
+  local P = ns.Planner
+  local list = P.Profits(ctx, state.prof)
+  local rows = {}
+  for i = 1, min(#list, MAX_STEPS) do
+    local v = list[i]
+    local n = v.clamped and format(L["%d+ crafts"], P.DAY_CRAFTS) or format(L["%.1f crafts"], v.crafts)
+    local day = format(L["~%s/day (%s)"], Money(v.perDay), n)
+    if not v.bound then day = day .. " · " .. L["no AH demand"] end
+    local a = format("%s  |cff40c040+%s|r/%s · %s", v.r.n, Money(v.perCraft), L["craft"], day)
+    local where = {}
+    for _, sale in ipairs(v.sales) do where[#where + 1] = Where(sale.house, sale.house and "ah" or sale.how) end
+    local parts = { format(L["sell: %s"], table.concat(where, ", ")) }
+    local Ld = ns.LADDER
+    if Ld.items[v.r.o] and Ld.items[v.r.o].b then parts[1] = parts[1] .. " " .. L["(BoP)"] end
+    if v.r.cd then parts[#parts + 1] = format(L["cooldown %s"], Duration(v.r.cd)) end
+    local rg, srcs = v.r.r or {}, {}
+    for k = 1, #rg - 1, 2 do
+      local _, src, house = P.UnitPrice(ctx, rg[k], rg[k + 1] * max(1, ceil(v.crafts - 1e-9)))
+      srcs[#srcs + 1] = format("%s (%s)", ItemName(rg[k]), (src == "vendor" and L["vendor"])
+        or (src == "de" and format(L["DE, %s"], L[HOUSE[house]] or "")) or L[HOUSE[house]] or "?")
+    end
+    parts[#parts + 1] = table.concat(srcs, ", ")
+    rows[i] = { a = a, b = "   " .. table.concat(parts, " · "), spell = v.spell }
+  end
+  return rows, #list
+end
+
+-- Cooldown rows across your characters: one per (character, shared category or lone spell), since one cast puts
+-- the whole category on cooldown (D-009). Its ready time is the latest of its recipes; its line shows the recipe with
+-- the best value today. Soonest first, unreadable last. Open only for this character's recipes of the profession on
+-- screen. Returns rows (at most `limit`, all when nil), the number of cooldowns, and how many are ready.
+function Panel.CooldownRows(ctx, state, limit)
+  local P, Ld, db = ns.Planner, ns.LADDER, ns.db
+  local now = GetServerTime()
+  local me = ns.Scan.CharKey()
+  local groups, list = {}, {}
+  for key, c in pairs(db and db.chars or {}) do
+    for spell, at in pairs(c.cd or {}) do
+      local r = Ld.recipes[spell]
+      if r then
+        local gk = key .. "\0" .. (r.cc and ("c" .. r.cc) or ("s" .. spell))
+        local g = groups[gk]
+        if not g then
+          g = { key = key, c = c, at = -1, n = 0, spells = {} }
+          groups[gk] = g
+          list[#list + 1] = g
+        end
+        if at >= 0 then g.at = max(g.at, at) end
+        g.n = g.n + 1
+        g.spells[#g.spells + 1] = spell
+      end
+    end
+  end
+  for _, g in ipairs(list) do
+    table.sort(g.spells)
+    for _, spell in ipairs(g.spells) do
+      local value, house, how = P.OneCraft(ctx, Ld.recipes[spell])
+      if not g.spell or (value and (not g.value or value > g.value)) then
+        g.spell, g.value, g.house, g.how = spell, value, house, how
+      end
+    end
+  end
+  table.sort(list, function(x, y)
+    local ax, ay = x.at < 0 and math.huge or x.at, y.at < 0 and math.huge or y.at
+    if ax ~= ay then return ax < ay end
+    if x.key ~= y.key then return x.key < y.key end
+    return x.spell < y.spell
+  end)
+  local rows, ready = {}, 0
+  for i, g in ipairs(list) do
+    local when
+    if g.at < 0 then when = "|cff808080" .. L["unreadable: a craft sets it"] .. "|r"
+    elseif g.at <= now then when, ready = "|cff40c040" .. L["ready"] .. "|r", ready + 1
+    else when = format(L["in %s"], Duration(g.at - now)) end
+    if not limit or i <= limit then
+      local r = Ld.recipes[g.spell]
+      local name = g.n > 1 and format(L["%s (+%d sharing it)"], r.n, g.n - 1) or r.n
+      local b = "   " .. (g.value and format(L["today %s%s (%s)"], g.value >= 0 and "+" or "", Money(g.value), Where(g.house, g.how))
+        or L["no price today"])
+      local mine = me ~= nil and g.key == me and state and r.p == state.prof
+      rows[#rows + 1] = { a = format("|cffffffff%s|r  %s  %s", g.c.name or g.key, name, when), b = b, spell = mine and g.spell or nil }
+    end
+  end
+  return rows, #list, ready
+end
+
 local function Build()
   local f = CreateFrame("Frame", "AthanorPanelFrame", UIParent) -- named for /fstack
   f:SetSize(WIDTH, TOP + 8 + MAX_STEPS * STEP_H)
@@ -107,6 +292,15 @@ local function Build()
     return t
   end
   f.h1, f.h2, f.h3 = Text("GameFontNormal", 8, -8), Text("GameFontHighlightSmall", 8, -26), Text("GameFontDisableSmall", 8, -40)
+  f.tabs = {}
+  for i, v in ipairs(VIEWS) do
+    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    b:SetSize(84, 20)
+    b:SetPoint("TOPLEFT", f, "TOPLEFT", 8 + (i - 1) * 88, -54)
+    b:SetText(L[VIEW_LABEL[v]])
+    b:SetScript("OnClick", function() Panel.SetView(v) end)
+    f.tabs[v] = b
+  end
   f.steps = {}
   for i = 1, MAX_STEPS do
     local y = -(TOP + (i - 1) * STEP_H)
@@ -137,38 +331,71 @@ function Panel.Compute(state)
   return ctx, steps, totals, target
 end
 
+function Panel.View()
+  local v = ns.db and ns.db.view
+  return VIEW_LABEL[v] and v or "route"
+end
+
+function Panel.SetView(v)
+  if ns.db and VIEW_LABEL[v] then ns.db.view = v end
+  Panel.Refresh()
+end
+
+local function Fill(f, rows)
+  for i, row in ipairs(f.steps) do
+    local r = rows[i]
+    row.a:SetText(r and r.a or "")
+    row.b:SetText(r and r.b or "")
+    row.spell = r and r.spell or nil
+    row.button:SetShown(row.spell ~= nil)
+  end
+end
+
 function Panel.Refresh()
   local f = Panel.frame
-  if not (f and f:IsShown()) then return end
+  if not (f and f:IsShown()) then return Panel.ShopFromLast() end -- hidden: still keep the shopping list current
+  local view = Panel.View()
+  for v, b in pairs(f.tabs) do b:SetEnabled(v ~= view) end
   local state = ns.Scan.State()
   if not (state and ns.LADDER) then
     f.h1:SetText(L["Athanor"])
     f.h2:SetText(ns.LADDER and L["This profession isn't planned (gathering or fishing)."] or L["No ladder data: run wowf-analysis export-addon."])
     f.h3:SetText("")
-    for _, row in ipairs(f.steps) do row.a:SetText("") row.b:SetText("") row.button:Hide() end
+    Fill(f, (view == "cooldowns" and ns.LADDER) and Panel.CooldownRows(ns.Context(state), state, MAX_STEPS) or {})
     return
   end
   local ctx, steps, totals, target = Panel.Compute(state)
+  Panel.Remember(state)
+  Panel.WriteShopping(state, ctx, steps)
   local h1, h2, h3 = Panel.HeaderText(state, steps, totals, target)
+  local rows
+  if view == "profit" then
+    local n
+    rows, n = Panel.ProfitRows(ctx, state)
+    h2 = n == 0 and L["Profit: no known recipe sells for more than its reagents."]
+      or format(L["Profit: %d known recipes beat their reagents (per day: one day of AH sales)"], n)
+    if n > MAX_STEPS then h2 = h2 .. " · " .. format(L["top %d"], MAX_STEPS) end
+  elseif view == "cooldowns" then
+    local n, ready
+    rows, n, ready = Panel.CooldownRows(ctx, state, MAX_STEPS)
+    h2 = n == 0 and L["Cooldowns: none seen yet. Open a profession that has them."]
+      or format(L["Cooldowns: %d ready of %d, across your characters"], ready, n)
+    if n > MAX_STEPS then h2 = h2 .. " · " .. format(L["+%d more: /athanor cd"], n - MAX_STEPS) end
+  else
+    rows = Panel.RouteRows(ctx, steps)
+  end
   f.h1:SetText(h1)
   f.h2:SetText(h2)
   f.h3:SetText(h3)
-  local used = {}
-  for i, row in ipairs(f.steps) do
-    local st = steps[i]
-    if st then
-      local a, b = Panel.StepText(ctx, st, used)
-      row.a:SetText(a)
-      row.b:SetText(b)
-      row.spell = (st.how == "known" and st.spell ~= ns.Planner.DISENCHANT) and st.spell or nil
-      row.button:SetShown(row.spell ~= nil)
-    else
-      row.a:SetText("")
-      row.b:SetText("")
-      row.spell = nil
-      row.button:Hide()
-    end
-  end
+  Fill(f, rows)
+end
+
+-- /athanor cd: the cooldown rows in chat (works with the profession window closed).
+function Panel.PrintCooldowns(state)
+  if not ns.LADDER then return ns.Say(L["No ladder data: run wowf-analysis export-addon."]) end
+  local rows, n = Panel.CooldownRows(ns.Context(state), state) -- every row, no limit
+  if n == 0 then return ns.Say(L["Cooldowns: none seen yet. Open a profession that has them."]) end
+  for _, r in ipairs(rows) do ns.Say(r.a .. " ·" .. r.b:gsub("^%s+", " ")) end
 end
 
 function Panel.Debug(state)
@@ -210,7 +437,7 @@ function Panel.Init()
   end)
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("BAG_UPDATE_DELAYED")
-  ev:SetScript("OnEvent", function() Panel.Refresh() end)
+  ev:SetScript("OnEvent", function() Panel.Refresh() end) -- shown: redraw; hidden: rewrite the shopping list
 end
 
 -- Slash toggle while the window is open.

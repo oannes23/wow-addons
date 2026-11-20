@@ -7,9 +7,13 @@ Covers:
   handling, and where a route stops;
 - shopping: bag counts consumed by earlier steps;
 - scans: trainer, merchant, and the craft log with its secret guard;
-- panel wiring;
+- profit (D-006): demand-bounded daily value, houses that don't cover the reagents, floor exits, cooldown caps;
+- cooldowns (D-009): client reads with secret/charges/error guards, casts and shared categories, rows across chars;
+- the shopping-list contract for Wuwei (D-010): merged fills over the visible steps;
+- panel wiring and the view switch (D-007);
 - a smoke run on the generated Data/Ladder.lua when present.
 """
+import re
 from pathlib import Path
 
 import lupa.lua51 as lua51
@@ -24,9 +28,25 @@ function print(...) local t = {} for i = 1, select('#', ...) do t[#t+1] = tostri
 serverTime = 1795161600 -- 2026-11-20T08:00:00Z
 function GetServerTime() return serverTime end
 function time() return serverTime end
-SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
-secretChecks = 0  -- the client errors on comparing a secret; a table can't, so count the checks instead
-function issecretvalue(v) secretChecks = secretChecks + 1 return v == SECRET end
+-- Secrets (P-017): newproxy objects whose every metamethod errors, and whose type() is the type they stand for. This
+-- runs before the addon, so file-top `local type = type` captures the secret-aware type().
+SECRET_S = newproxy(true); SECRET_N = newproxy(true)
+for _, s in ipairs({ SECRET_S, SECRET_N }) do
+  local mt = getmetatable(s)
+  local function boom() error("attempt to use a secret value", 2) end
+  for _, k in ipairs({ "__index", "__newindex", "__concat", "__len", "__lt", "__le", "__call", "__unm", "__add", "__sub",
+                       "__mul", "__div", "__mod", "__pow", "__tostring" }) do mt[k] = boom end
+end
+SECRET = SECRET_S
+local rawtype = type
+function type(v) if rawequal(v, SECRET_S) then return "string" end if rawequal(v, SECRET_N) then return "number" end return rawtype(v) end
+secretChecks, secretHits = 0, 0
+function issecretvalue(v)
+  secretChecks = secretChecks + 1
+  local s = rawequal(v, SECRET_S) or rawequal(v, SECRET_N)
+  if s then secretHits = secretHits + 1 end
+  return s
+end
 loadedCallbacks = {}
 selfLoaded = {}  -- our ADDON_LOADED fires after every file of the addon has run (as in the client)
 EventUtil = { ContinueOnAddOnLoaded = function(name, fn)
@@ -39,7 +59,29 @@ prof = { child = { professionID = 2940, parentProfessionID = 333, skillLevel = 1
          base = { professionID = 333, skillLevel = 12, maxSkillLevel = 75 } }
 recipes = {}  -- [id] = { learned = bool }
 opened = nil
+recipeCooldowns = {}  -- [spell] = { cd, isDay, charges, maxCharges } | "error" | "secret"
+charName, realmName = "Me", "Realm"
+function UnitName(u) if u == "player" then return charName end end
+function GetNormalizedRealmName() return realmName end
+foreign = {}  -- [fn name] = true | "secret" | "error": linked / guild / NPC profession views
+tradeSkillReady = false
+local function Foreign(fn) return function()
+  local v = foreign[fn]
+  if v == "error" then error("no") end
+  if v == "secret" then return SECRET_N end
+  return v == true
+end end
 C_TradeSkillUI = {
+  IsTradeSkillLinked = Foreign("IsTradeSkillLinked"), IsTradeSkillGuild = Foreign("IsTradeSkillGuild"),
+  IsTradeSkillGuildMember = Foreign("IsTradeSkillGuildMember"), IsNPCCrafting = Foreign("IsNPCCrafting"),
+  IsTradeSkillReady = function() return tradeSkillReady end,
+  GetRecipeCooldown = function(id)
+    local c = recipeCooldowns[id]
+    if c == "error" then error("not in this profession") end
+    if c == "secret" then return SECRET_N, SECRET_N, SECRET_N, SECRET_N end
+    if c then return c[1], c[2], c[3], c[4] end
+    return nil, false, 0, 0
+  end,
   GetChildProfessionInfo = function() return prof.child end,
   GetBaseProfessionInfo = function() return prof.base end,
   GetAllRecipeIDs = function() local t = {} for id in pairs(recipes) do t[#t+1] = id end table.sort(t) return t end,
@@ -89,9 +131,9 @@ SlashCmdList = {}
 LADDER = r"""
 local _, ns = ...
 ns.LADDER = {
-  generated = "g", build = "1.60.1.70959", houses = { 114, 117 },
+  generated = "g", build = "1.60.1.70959", houses = { 114, 117 }, demandDays = 3,
   prices = { [114] = "2026-11-20T05:00:00Z", [117] = "2026-11-19T08:00:00Z" },
-  professions = { [333] = "Enchanting", [197] = "Tailoring" },
+  professions = { [333] = "Enchanting", [197] = "Tailoring", [171] = "Alchemy" },
   de = { [114] = { 3, 500, 900, 1, 5, 800, 901, 25 }, [117] = { 1, 50, 902, 100 } },
   recipes = {
     [7421] = { p = 333, n = "Runed Copper Rod", y = 5, g = 7, gr = 10, s = "auto", l = 1, o = 6218, q = 1, r = { 6217, 1, 247786, 1 } },
@@ -101,6 +143,12 @@ ns.LADDER = {
     [9999] = { p = 333, n = "Pattern Thing", y = 30, g = 40, gr = 50, s = "item", l = 20, r = { 10940, 1 } },
     [13262] = { p = 333, n = "Disenchant", y = 20, g = 40, gr = 60, s = "auto", l = 1 },
     [2387] = { p = 197, n = "Linen Cloak", y = 15, g = 22, gr = 30, s = "trainer", o = 2569, q = 1, r = { 2996, 1, 2320, 1 } },
+    [18560] = { p = 197, n = "Mooncloth", y = 230, g = 240, gr = 250, s = "trainer", o = 14342, q = 1, r = { 14256, 2 }, cd = 345600 },
+    [17187] = { p = 171, n = "Transmute: Arcanite", y = 275, g = 282, gr = 290, s = "item", l = 275, o = 12360, q = 1, r = { 12359, 1, 12363, 1 }, cd = 172800, cc = 310 },
+    [17559] = { p = 171, n = "Transmute: Air to Fire", y = 275, g = 282, gr = 290, s = "item", l = 275, o = 7078, q = 1, r = { 7082, 1 }, cd = 86400, cc = 310 },
+    [2330] = { p = 171, n = "Minor Healing Potion", y = 55, g = 65, gr = 75, s = "auto", l = 1, o = 118, q = 2, r = { 2447, 1, 765, 1, 3371, 1 } },
+    [2331] = { p = 171, n = "Unknown Elixir", y = 55, g = 65, gr = 75, s = "trainer", o = 118, q = 5, r = { 3371, 1 } },
+    [9998] = { p = 171, n = "Bound Elixir", y = 1, g = 5, gr = 10, s = "auto", l = 1, o = 9000, q = 1, r = { 3371, 1 } },
   },
   items = {
     [6217] = { n = "Copper Rod", v = 124, [114] = { 1, 60 } },        -- vendor item also on the AH: never buy it there
@@ -111,6 +159,18 @@ ns.LADDER = {
     [2996] = { n = "Bolt of Linen Cloth", [114] = { 1, 30, 100, 40 } },
     [2320] = { n = "Coarse Thread", v = 10 },
     [2569] = { n = "Linen Cloak", vs = 20, a114 = 50, c114 = 100, a117 = 90, c117 = 3, d114 = 35 },
+    [14256] = { n = "Felcloth", [114] = { 4, 900 } },
+    [14342] = { n = "Mooncloth", a114 = 3000, c114 = 6 },
+    [12359] = { n = "Thorium Bar", [114] = { 10, 500, 50, 600 } },
+    [12363] = { n = "Arcane Crystal", [114] = { 5, 3000 }, [117] = { 2, 2800 } },
+    [12360] = { n = "Arcanite Bar", a114 = 5000, c114 = 9, a117 = 4500, c117 = 30 },
+    [7082] = { n = "Essence of Air", [114] = { 3, 1000 } },
+    [7078] = { n = "Essence of Fire", vs = 50, a114 = 600, c114 = 6 },
+    [2447] = { n = "Peacebloom", [114] = { 5, 10, 40, 14 } },
+    [765] = { n = "Silverleaf", [114] = { 40, 12 } },
+    [3371] = { n = "Empty Vial", v = 4 },
+    [118] = { n = "Minor Healing Potion", vs = 5, a114 = 20, c114 = 30, a117 = 16, c117 = 45, a116 = 99, c116 = 99 },
+    [9000] = { n = "Bound Elixir", vs = 10, b = 1 },
   },
 }
 """
@@ -314,7 +374,7 @@ def test_craft_log_and_secret_guard():
     before = g.secretChecks
     S.CraftSucceeded(g.SECRET, 7418)  # secret unit: ignored before any comparison
     assert g.secretChecks > before
-    S.CraftSucceeded("player", g.SECRET)
+    S.CraftSucceeded("player", g.SECRET_N)
     S.CraftSucceeded("player", 9999)  # another spell
     S.CraftSucceeded("party1", 7418)
     assert len(ns.db.log) == 1
@@ -381,6 +441,367 @@ def test_exit_demand_cap_and_trainer_seen():
     assert ns.db.trainerSeen[197] == 15
 
 
+def test_fills_split_the_book_and_short_goes_to_the_dearest():
+    rt, ns, g = boot()
+    P = ns.Planner
+    fills, cost, short = P.Fills(ctx(rt), 10940, 9)[:3]
+    got = [(f.u, f.p, f.src, f.house, f.via) for f in fills.values()]
+    assert got == [(1, 98, "ah", 114, None), (8, 100, "ah", 114, None)] and cost == 898 and not short
+    fills, cost, short = P.Fills(ctx(rt, deSkill=1), 10940, 200)[:3]
+    got = [(f.u, f.p, f.src, f.house, f.via) for f in fills.values()]
+    assert short and sum(x[0] for x in got) == 200, got
+    assert got[0] == (5, 60, "de", 114, 4246) and got[-1] == (99 + 45, 250, "ah", 117, None), got  # the rest at BW 250
+    assert cost == 5 * 60 + 98 + 9 * 100 + 40 * 130 + 240 + 144 * 250
+    fills = P.Fills(ctx(rt), 3371, 7)[0]
+    assert [(f.u, f.p, f.src, f.house) for f in fills.values()] == [(7, 4, "vendor", None)]
+    assert P.Fills(ctx(rt), 424242, 1) is None
+
+
+def alch(rt, **kw):
+    return ctx(rt, learned=rt.table_from({17187: True, 17559: True}), **kw)
+
+
+def test_profit_value_best_quantity_houses_floor_and_cooldown():
+    rt, ns, g = boot()
+    P, Ld = ns.Planner, ns.LADDER
+    R = Ld.recipes
+    # Minor Healing Potion makes 2: Horde pays 20 for 10 units a day, Blackwater 16 for 15 (c / 3 days), the floor is
+    # vendor 5. Reagents per craft: Peacebloom (5@10 then 14), Silverleaf 12, vial 4. Breakpoints: 1, 5 (Horde full),
+    # 12.5 (both full), 40 (supply). 12.5 crafts: 10x20 + 15x16 - (50 + 7.5x14 + 12.5x12 + 12.5x4) = 85, the best
+    v = P.Value(alch(rt), 2330, R[2330])
+    assert v.how == "ah" and v.house == 114 and v.bound and not v.clamped and abs(v.crafts - 12.5) < 1e-9, v.crafts
+    assert abs(v.perDay - 85) < 1e-9 and abs(v.perCraft - 85 / 12.5) < 1e-9, v.perDay
+    assert [(x.house, x.u) for x in v.sales.values()] == [(114, 10), (117, 15)]
+    # a 6c vial: 5 crafts and 12.5 crafts both net 60 (Blackwater's extra crafts break even): the fewer crafts win
+    v = P.Value(alch(rt, vendor=rt.table_from({3371: 6})), 2330, R[2330])
+    assert abs(v.crafts - 5) < 1e-9 and abs(v.perDay - 60) < 1e-9, (v.crafts, v.perDay)
+    # a steep Peacebloom book (5@10, then 100): the old whole-day pricing dropped the potion; 5 crafts still net 70
+    Ld["items"][2447][114] = rt.table(5, 10, 40, 100)
+    v = P.Value(alch(rt), 2330, R[2330])
+    assert abs(v.crafts - 5) < 1e-9 and abs(v.perDay - 70) < 1e-9 and v.perCraft == 14, (v.crafts, v.perDay)
+    # only 3 cheap Peacebloom: the reagent book's step (3) is the best quantity, below any house's capacity
+    Ld["items"][2447][114] = rt.table(3, 10, 40, 100)
+    v = P.Value(alch(rt), 2330, R[2330])
+    assert abs(v.crafts - 3) < 1e-9 and abs(v.perDay - (120 - 78)) < 1e-9, (v.crafts, v.perDay)
+    Ld["items"][2447][114] = rt.table(5, 10, 40, 14)
+    # an enchanter's disenchant floor (18) beats Blackwater (16): Blackwater drops out, and the floor still takes what
+    # Horde can't (36 per craft against 26-30 of reagents): 40 crafts (the Silverleaf supply), 10 units at Horde
+    Ld["items"][118].d117 = 18
+    v = P.Value(alch(rt, deSkill=100), 2330, R[2330])
+    assert abs(v.crafts - 40) < 1e-9 and abs(v.perDay - (10 * 20 + 70 * 18 - (50 + 35 * 14 + 40 * 12 + 40 * 4))) < 1e-9, (v.crafts, v.perDay)
+    assert [(x.house, x.how, x.u) for x in v.sales.values()] == [(114, None, 10), (None, "de", 70)]
+    Ld["items"][118].d117 = None
+    # only 3 Silverleaf listed: 3 crafts a day, whatever the demand
+    Ld["items"][765][114] = rt.table(3, 12)
+    v = P.Value(alch(rt), 2330, R[2330])
+    assert abs(v.crafts - 3) < 1e-9 and abs(v.perCraft - (120 / 3 - 26)) < 1e-9 and v.house == 114, (v.crafts, v.perCraft)
+    assert P.Supply(alch(rt), 765) == 3 and P.Supply(alch(rt), 3371) == float("inf") and P.Supply(alch(rt), 424242) == 0
+    Ld["items"][765][114] = rt.table(40, 12)
+    # Arcanite: a 2-day cooldown allows half a craft a day; 1 craft's reagents (Thorium 500 + Crystal 2800 at BW)
+    v = P.Value(alch(rt), 17187, R[17187])
+    assert abs(v.crafts - 0.5) < 1e-9 and v.perCraft == 5000 - 3300 and v.perDay == 850 and v.house == 114
+    # a BoP output (no AH exit) with vendor reagents: the vendor takes all, so DAY_CRAFTS clamps it ("100+")
+    v = P.Value(alch(rt), 9998, R[9998])
+    assert v.how == "vendor" and v.house is None and not v.bound and v.perCraft == 6 and v.crafts == 100 and v.clamped
+    # enchants have no output item: no value
+    assert P.Value(ctx(rt), 7418, R[7418]) is None
+
+
+def test_profits_rank_known_recipes_only():
+    rt, ns, g = boot()
+    P = ns.Planner
+    names = [v.r.n for v in P.Profits(alch(rt), 171).values()]
+    # Air to Fire loses (1000 for a 600 sale); Unknown Elixir would win but isn't learned; auto recipes count as known
+    assert names == ["Transmute: Arcanite", "Bound Elixir", "Minor Healing Potion"], names
+    names2 = [v.r.n for v in P.Profits(ctx(rt, learned=rt.table_from({2331: True})), 171).values()]
+    assert names2[0] == "Unknown Elixir" and "Transmute: Arcanite" not in names2, names2
+    assert len(P.Profits(ctx(rt), 333)) == 0  # Enchanting: enchants have no output, the rod loses
+    # one craft's value for the cooldown view, losses included
+    val, house, how = P.OneCraft(ctx(rt), ns.LADDER.recipes[17559])
+    assert (val, house, how) == (600 - 1000, 114, "ah")
+    assert P.OneCraft(ctx(rt), ns.LADDER.recipes[18560]) == (3000 - 1800, 114, "ah")
+    assert P.OneCraft(ctx(rt), ns.LADDER.recipes[9998]) == (6, None, "vendor")
+    ns.LADDER["items"][7078].d114 = 700  # an enchanter's disenchant beats the AH's 600: the floor is the exit
+    assert P.OneCraft(ctx(rt, deSkill=300), ns.LADDER.recipes[17559]) == (700 - 1000, None, "de")
+
+
+def test_profit_rows_label_clamp_and_every_house():
+    rt, ns, g = boot()
+    rows, n = ns.Panel.ProfitRows(alch(rt), rt.table_from({"prof": 171}))
+    assert n == 3
+    assert "Bound Elixir" in rows[2].a and "100+ crafts" in rows[2].a and "no AH demand" in rows[2].a, rows[2].a
+    assert "sell: vendor (BoP)" in rows[2].b, rows[2].b
+    assert "Minor Healing Potion" in rows[3].a and "12.5 crafts" in rows[3].a, rows[3].a
+    assert "sell: Horde, Blackwater" in rows[3].b, rows[3].b  # every house that takes a share
+
+
+def test_cooldown_reads_casts_and_categories():
+    rt, ns, g = boot()
+    S = ns.Scan
+    now = g.serverTime
+    learned = rt.table_from({17187: True, 17559: True, 2330: True, 18560: True})
+    g.recipeCooldowns = rt.eval("{ [17187] = { 3600, false, 0, 0 } }")
+    assert S.Cooldowns(171, learned) == 2  # Mooncloth is Tailoring: not this profession; the potion has no cooldown
+    me = ns.db.chars["Me-Realm"]
+    assert me.name == "Me" and me.cd[17187] == now + 3600 and me.cd[17559] == now and me.cd[18560] is None
+    assert me.cd[2330] is None
+    # charges left: ready even with a cooldown running; a secret or a failing read changes nothing
+    g.recipeCooldowns = rt.eval('{ [17187] = { 500, false, 1, 2 }, [17559] = "secret" }')
+    before = g.secretHits
+    S.Cooldowns(171, learned)
+    assert me.cd[17187] == now and me.cd[17559] == now and g.secretHits > before  # the secret itself was tested
+    g.recipeCooldowns = rt.eval('{ [17187] = { nil, false, SECRET_N, 2 } }')  # only `charges` is secret: never compared
+    S.Cooldowns(171, learned)
+    assert me.cd[17187] == now
+    g.recipeCooldowns = rt.eval('{ [17187] = "error", [17559] = { 60, false, 0, 0 } }')
+    S.Cooldowns(171, learned)
+    assert me.cd[17187] == now and me.cd[17559] == now + 60
+    # Tailoring: Mooncloth known; unreadable at first -> -1
+    g.recipeCooldowns = rt.eval('{ [18560] = "error" }')
+    S.Cooldowns(197, learned)
+    assert me.cd[18560] == -1
+    # a cast: Air to Fire 1 day; Arcanite shares category 310 -> also a day; Mooncloth (own cooldown) untouched
+    S.CraftSucceeded("player", 17559)
+    assert me.cd[17559] == now + 86400 and me.cd[17187] == now + 86400 and me.cd[18560] == -1
+    S.CraftSucceeded("party1", 18560)  # someone else's cast
+    assert me.cd[18560] == -1
+    # the client says "ready" right after the cast (not caught up): the cast stands for CAST_GRACE seconds; the API
+    # has shown numbers this session, so after that the read counts
+    g.recipeCooldowns = rt.table()
+    S.Cooldowns(171, learned)
+    assert me.cd[17559] == now + 86400
+    g.serverTime = now + 11
+    S.Cooldowns(171, learned)
+    assert me.cd[17559] == now + 11 and me.cd[17187] == now + 11
+    # prune: Air to Fire unlearned (missing from a non-empty list) is dropped; an empty list prunes nothing
+    S.Cooldowns(171, rt.table_from({17187: True}))
+    assert me.cd[17559] is None and me.cd[17187] == now + 11 and me.cd[18560] == -1
+    S.Cooldowns(171, rt.table())
+    assert me.cd[17187] == now + 11
+    # a secret name or realm, or no realm: nothing recorded under any key
+    g.charName = g.SECRET_S
+    before = g.secretHits
+    assert S.CharKey() is None and g.secretHits > before
+    S.CraftSucceeded("player", 17187)
+    assert len(list(ns.db.chars.keys())) == 1 and me.cd[17187] == now + 11
+    g.charName, g.realmName = "Me", g.SECRET_S
+    assert S.CharKey() is None
+    g.realmName = None
+    assert S.CharKey() is None
+    g.realmName = "Realm"
+    assert S.CharKey() == ("Me-Realm", "Me", "Realm")
+
+
+def test_bare_ready_read_needs_trust():
+    rt, ns, g = boot()
+    S = ns.Scan
+    now = g.serverTime
+    learned = rt.table_from({17559: True})
+    S.CraftSucceeded("player", 17559)  # cast fallback: a day
+    me = ns.db.chars["Me-Realm"]
+    g.serverTime = now + 60
+    g.recipeCooldowns = rt.table()  # nil: "ready", but the API never returned a number this session
+    S.Cooldowns(171, learned)
+    assert me.cd[17559] == now + 86400  # kept: a bare nil can't erase the cast
+    g.tradeSkillReady = True  # the profession's data is loaded: the nil counts
+    S.Cooldowns(171, learned)
+    assert me.cd[17559] == now + 60
+    S.CraftSucceeded("player", 17559)
+    g.tradeSkillReady = False
+    g.recipeCooldowns = rt.eval("{ [17559] = { 3000, false, 0, 0 } }")  # a number always counts, also shortening
+    S.Cooldowns(171, learned)
+    assert me.cd[17559] == now + 60 + 3000
+
+
+def test_foreign_profession_views_write_nothing():
+    rt, ns, g = boot()
+    S = ns.Scan
+    g.recipes = rt.eval("{ [7418] = { learned = true } }")
+    for fn in list(g.loadedCallbacks.values()):
+        fn()
+    for kind in ("IsTradeSkillLinked", "IsTradeSkillGuild", "IsTradeSkillGuildMember", "IsNPCCrafting"):
+        g.foreign = rt.table_from({kind: True})
+        assert S.State().foreign, kind
+    g.foreign = rt.table_from({"IsTradeSkillLinked": "secret", "IsNPCCrafting": "error"})
+    before = g.secretHits
+    assert not S.State().foreign and g.secretHits > before  # a secret (tested, never compared) or failing answer is no evidence
+    # your own Enchanting first: the panel remembers it for bag-driven shopping updates
+    g.foreign = rt.table()
+    g.ProfessionsFrame.shown = True
+    g.ProfessionsFrame.hooks.OnShow()
+    assert ns.db.shopping.prof == 333
+    ns.db.shopping = None
+    g.foreign = rt.table_from({"IsTradeSkillLinked": True})
+    g.prof.child = rt.table_from({"professionID": 171, "skillLevel": 280, "maxSkillLevel": 300})
+    g.prof.base = g.prof.child
+    g.recipes = rt.eval("{ [17187] = { learned = true } }")
+    g.recipeCooldowns = rt.eval("{ [17187] = { 7200, false, 0, 0 } }")
+    S.frame.scripts.OnEvent(None, "TRADE_SKILL_LIST_UPDATE")
+    assert ns.db.chars["Me-Realm"] is None  # no cooldowns read from someone else's list
+    pf = g.ProfessionsFrame
+    pf.shown = True
+    pf.hooks.OnShow()
+    assert ns.db.shopping is None  # no shopping list
+    S.CraftBegin(17187)
+    S.CraftSucceeded("player", 17187)
+    assert len(ns.db.log) == 0 and ns.db.chars["Me-Realm"] is None  # no craft log, no cooldown cast
+    # close the linked view and buy something: the list is rebuilt from your own last profession, not the linked one
+    pf.hooks.OnHide()
+    bagframe = [fr for fr in g.frames.values() if fr.ev["BAG_UPDATE_DELAYED"]][0]
+    bagframe.scripts.OnEvent(None, "BAG_UPDATE_DELAYED")
+    assert ns.db.shopping is not None and ns.db.shopping.prof == 333
+
+
+def test_cooldown_rows_one_per_category_and_print_all():
+    rt, ns, g = boot()
+    now = g.serverTime
+    ns.db.chars = rt.eval(f"""{{ ["Me-Realm"] = {{ name = "Me", realm = "Realm", cd = {{ [17187] = {now + 7200}, [17559] = {now + 3600} }} }},
+                                ["Alt-Realm"] = {{ name = "Alt", realm = "Realm", cd = {{ [18560] = {now - 5} }} }},
+                                ["Odd-Realm"] = {{ name = "Odd", realm = "Realm", cd = {{ [18560] = -1 }} }} }}""")
+    state = rt.table_from({"prof": 171})
+    ns.LADDER["items"][7078].a114 = 9000  # Air to Fire (spell id after Arcanite) is today's best of the category
+    rows, n, ready = ns.Panel.CooldownRows(ctx(rt), state, 9)
+    assert "Transmute: Air to Fire (+1 sharing it)" in rows[2].a and rows[2].spell == 17559, rows[2].a
+    ns.LADDER["items"][7078].a114 = 600
+    rows, n, ready = ns.Panel.CooldownRows(ctx(rt), state, 9)
+    assert n == 3 and ready == 1, (n, ready)  # Me's two transmutes are one cooldown (category 310)
+    a = [rows[i].a for i in range(1, 4)]
+    assert "Alt" in a[0] and "Mooncloth" in a[0] and "ready" in a[0], a
+    # the category's latest time, its best craft today (Arcanite 1700 beats Air to Fire's loss)
+    assert "Me" in a[1] and "Transmute: Arcanite (+1 sharing it)" in a[1] and "in 2h 0m" in a[1], a
+    assert "today +17s" in rows[2].b, rows[2].b
+    assert "Odd" in a[2] and "unreadable" in a[2], a
+    assert rows[1].spell is None and rows[2].spell == 17187 and rows[3].spell is None  # Open: mine, open profession
+    rows, _, _ = ns.Panel.CooldownRows(ctx(rt), rt.table_from({"prof": 197}), 9)
+    assert all(rows[i].spell is None for i in range(1, 4))
+    # more than 9: the panel shows 9 and says how many more; /athanor cd prints every one
+    for i in range(12):
+        ns.db.chars[f"Alt{i}-Realm"] = rt.eval(f'{{ name = "Alt{i}", realm = "Realm", cd = {{ [18560] = {now + 60 * (i + 1)} }} }}')
+    rows, n, _ = ns.Panel.CooldownRows(ctx(rt), state, 9)
+    assert len(rows) == 9 and n == 15
+    for fn in list(g.loadedCallbacks.values()):
+        fn()
+    g.ProfessionsFrame.shown = True
+    g.ProfessionsFrame.hooks.OnShow()
+    ns.Panel.SetView("cooldowns")
+    assert "+6 more: /athanor cd" in ns.Panel.frame.h2.text, ns.Panel.frame.h2.text
+    before = len(g.printed)
+    g.SlashCmdList.ATHANOR("cd")
+    assert len(g.printed) - before == 15
+    g.SlashCmdList.ATHANOR("cd forget alt")
+    assert ns.db.chars["Alt-Realm"] is None and ns.db.chars["Alt0-Realm"] is not None
+    g.SlashCmdList.ATHANOR("cd forget ALT3-realm")
+    assert ns.db.chars["Alt3-Realm"] is None
+
+
+def test_shopping_list_contract():
+    rt, ns, g = boot()
+    P, Pa = ns.Planner, ns.Panel
+    have = rt.eval("function(id) return bags[id] or 0 end")
+    c = ctx(rt)
+    steps, _ = P.Plan(c, 333, 60, 75)
+    st = steps[1]  # the chest: 16 Strange Dust
+    g.bags = rt.table_from({10940: 7})
+    two = rt.table(st, st)
+    items = Pa.ShoppingList(c, two, have, 9)
+    got = [(e.id, e.qty, e.src, e.house, e.via) for e in items.values()]
+    assert got == [(10940, 9 + 16, "ah", 114, None)], got  # summed over steps, bags once, one walk of the book
+    assert [(e.qty) for e in Pa.ShoppingList(c, two, have, 1).values()] == [9]  # visible steps only
+    # past Horde's 50: the rest at Blackwater, a separate entry (same src, other house)
+    five = rt.table(st, st, st, st, st)
+    got = [(e.id, e.qty, e.src, e.house) for e in Pa.ShoppingList(c, five, have, 9).values()]
+    assert got == [(10940, 50, "ah", 114), (10940, 9 + 4 * 16 - 50, "ah", 117)], got
+    # an enchanter: the 5 fodder dust first, then the AH. The fodder's yield is unknown: it can't be counted in
+    # fodder items, so its dust is listed as "ah" with no house (buy dust anywhere)
+    items = Pa.ShoppingList(ctx(rt, deSkill=1), two, have, 9)
+    got = [(e.id, e.qty, e.src, e.house, e.via) for e in items.values()]
+    assert got == [(10940, 5, "ah", None, None), (10940, 20, "ah", 114, None)], got
+    # with a yield: a "de" qty counts fodder items to buy (5 dust at 2.5 per disenchant -> 2)
+    ns.LADDER["items"][4246] = rt.eval("{ n = 'Fodder Gloves', y = { 10938, 30, 10940, 250 } }")
+    items = Pa.ShoppingList(ctx(rt, deSkill=1), two, have, 9)
+    assert [(e.qty, e.src, e.via) for e in items.values()] == [(2, "de", 4246), (20, "ah", None)]
+    # all in bags: nothing to buy; vendor reagents carry no house; an unpriced item is "ah" with no house
+    g.bags = rt.table_from({10940: 99})
+    assert len(Pa.ShoppingList(c, two, have, 9)) == 0
+    bracer, _ = P.Plan(c, 333, 1, 25)
+    got = [(e.id, e.src, e.house) for e in Pa.ShoppingList(c, bracer, have, 9).values()]
+    assert got == [(247786, "vendor", None)], got
+    odd = rt.eval("{ { spell = 1, crafts = 3, r = { r = { 424242, 2 } } } }")
+    got = [(e.id, e.qty, e.src, e.house) for e in Pa.ShoppingList(c, odd, have, 9).values()]
+    assert got == [(424242, 6, "ah", None)], got
+    de = rt.eval("{ { spell = 13262, crafts = 4, r = {} } }")
+    assert len(Pa.ShoppingList(c, de, have, 9)) == 0  # disenchant steps: fodder is a choice, not a reagent
+
+
+def test_shopping_list_end_to_end_through_wuwei_shop():
+    """Athanor writes AthanorDB.shopping; Wuwei's Shop.Read/Build (addons/Wuwei/Shop.lua) reads it."""
+    shop_src = ROOT.parent / "Wuwei" / "Shop.lua"
+    if not shop_src.exists():
+        print("skip: no addons/Wuwei/Shop.lua")
+        return
+    rt, ns, g = boot()
+    ns.LADDER["items"][4246] = rt.eval("{ n = 'Fodder Gloves', y = { 10940, 250 } }")
+    for fn in list(g.loadedCallbacks.values()):
+        fn()
+    g.bags = rt.table_from({10940: 7})
+    ns.db.target[333] = 75
+    g.prof.child.skillLevel, g.prof.base.skillLevel = 60, 60
+    g.ProfessionsFrame.shown = True
+    g.ProfessionsFrame.hooks.OnShow()
+    sh = ns.db.shopping
+    assert sh.char == "Me-Realm" and sh.prof == 333 and sh.name == "Enchanting"
+    wns = rt.eval("{ L = setmetatable({}, { __index = function(_, k) return k end }), Plan = { Colorize = function(a, b) return b end } }")
+    rt.execute("return loadstring(...)", shop_src.read_text(encoding="utf-8"), "@Shop.lua")("Wuwei", wns)
+    lst = wns.Shop.Read(ns.db)
+    mine = [(e.id, e.qty, e.house, e.src, e.via) for e in sh["items"].values()]
+    theirs = [(e.id, e.qty, e.house, e.src, e.via) for e in lst["items"].values()]
+    assert mine == theirs and len(mine) > 0, (mine, theirs)  # every field survives Wuwei's sanitizer
+    res = wns.Shop.Build(lst, 114)
+    here = [e for e in mine if e[3] != "vendor" and e[2] in (None, 114)]
+    want = {}
+    for e in here:  # what Wuwei should search for at Horde: the fodder for "de", the item otherwise, quantities summed
+        buy = e[4] if e[3] == "de" else e[0]
+        want[buy] = want.get(buy, 0) + e[1]
+    got = {r.id: int(re.match(r"x(\d+)", r.rule).group(1)) for r in res.rows.values()}
+    assert res.here == len(here) and got == want and any(e[3] == "de" for e in here), (got, want, mine)
+
+
+def test_panel_views_and_shopping_write():
+    rt, ns, g = boot()
+    g.prof.child = rt.table_from({"professionID": 171, "skillLevel": 280, "maxSkillLevel": 300})
+    g.prof.base = rt.table_from({"professionID": 171, "skillLevel": 280, "maxSkillLevel": 300})
+    g.recipes = rt.eval("{ [17187] = { learned = true }, [17559] = { learned = true }, [2330] = { learned = true } }")
+    g.recipeCooldowns = rt.eval("{ [17187] = { 7200, false, 0, 0 } }")
+    for fn in list(g.loadedCallbacks.values()):
+        fn()
+    ns.Scan.frame.scripts.OnEvent(None, "TRADE_SKILL_LIST_UPDATE")  # reads the cooldowns of the open profession
+    assert ns.db.chars["Me-Realm"].cd[17187] == g.serverTime + 7200
+    pf = g.ProfessionsFrame
+    pf.shown = True
+    pf.hooks.OnShow()
+    f = ns.Panel.frame
+    assert ns.Panel.View() == "route" and "Alchemy 280 / 300" in f.h1.text
+    shop = ns.db.shopping
+    assert shop.at == g.serverTime and shop.prof == 171 and shop.name == "Alchemy" and shop.char == "Me-Realm"
+    f.tabs.profit.scripts.OnClick()
+    assert ns.db.view == "profit" and "Profit: 3 known" in f.h2.text, f.h2.text
+    row = f.steps[1]
+    assert "Transmute: Arcanite" in row.a.text and "cooldown 2d 0h" in row.b.text and "Arcane Crystal (Blackwater)" in row.b.text, (row.a.text, row.b.text)
+    row.button.scripts.OnClick()
+    assert g.opened == 17187
+    g.SlashCmdList.ATHANOR("view cooldowns")
+    assert ns.db.view == "cooldowns" and "Cooldowns: 0 ready of 1" in f.h2.text, f.h2.text  # the two transmutes: one cooldown
+    g.SlashCmdList.ATHANOR("view nonsense")
+    assert ns.db.view == "cooldowns"
+    # the window closes; buying (a bag change) still rewrites the shopping list from the last own state
+    pf.hooks.OnHide()
+    ns.db.shopping = None
+    g.serverTime = g.serverTime + 30
+    bagframe = [fr for fr in g.frames.values() if fr.ev["BAG_UPDATE_DELAYED"]][0]
+    bagframe.scripts.OnEvent(None, "BAG_UPDATE_DELAYED")
+    assert ns.db.shopping is not None and ns.db.shopping.at == g.serverTime and ns.db.shopping.prof == 171
+
+
 def printed_last(g):
     return g.printed[len(g.printed)]
 
@@ -405,6 +826,24 @@ def test_generated_ladder_smoke():
         report.append(f"{Ld.professions[prof]} reaches {totals.reached} in {len(steps)} steps, ~{int(totals.crafts)} crafts, "
                       f"{ns.Planner.Money(totals.cost)}")
     print("generated ladder:", "; ".join(report))
+    # profit, cooldown and shopping paths run on the real ladder without errors (every recipe treated as known)
+    have = rt.eval("function() return 0 end")
+    nprof, ncd = 0, 0
+    for prof in (333, 197, 171, 164, 165, 202, 186, 185, 129):
+        learned = rt.table_from({k: True for k, r in Ld.recipes.items() if r.p == prof})
+        c = ctx(rt, learned=learned, deSkill=300 if prof == 333 else None)
+        for v in ns.Planner.Profits(c, prof).values():
+            assert v.perCraft > 0 and v.perDay > 0 and v.r.o is not None
+            nprof += 1
+        steps, _ = ns.Planner.Plan(c, prof, 1, 300)
+        for e in ns.Panel.ShoppingList(c, steps, have, 9).values():
+            assert e.qty > 0 and e.src in ("ah", "de", "vendor") and e.house in (None, 114, 117)
+    for k, r in Ld.recipes.items():
+        if r.cd:
+            ns.Planner.OneCraft(ctx(rt), r)  # must not raise; nil when unpriceable
+            ncd += 1
+    assert ncd > 0
+    print(f"generated ladder: {nprof} profitable recipes across professions, {ncd} cooldown recipes")
 
 
 def main():
@@ -421,6 +860,17 @@ def main():
     test_craft_log_and_secret_guard()
     test_state_and_panel()
     test_exit_demand_cap_and_trainer_seen()
+    test_fills_split_the_book_and_short_goes_to_the_dearest()
+    test_profit_value_best_quantity_houses_floor_and_cooldown()
+    test_profits_rank_known_recipes_only()
+    test_profit_rows_label_clamp_and_every_house()
+    test_cooldown_reads_casts_and_categories()
+    test_bare_ready_read_needs_trust()
+    test_foreign_profession_views_write_nothing()
+    test_cooldown_rows_one_per_category_and_print_all()
+    test_shopping_list_contract()
+    test_shopping_list_end_to_end_through_wuwei_shop()
+    test_panel_views_and_shopping_write()
     test_generated_ladder_smoke()
     print("Athanor harness: OK")
 

@@ -7,6 +7,8 @@
 --   class : C_AuctionHouse.SendBrowseQuery{ searchString = "", itemClassFilters = {class} }, non-gear by subclass
 --   name  : C_AuctionHouse.SendBrowseQuery{ searchString = name, itemClassFilters = {class} }, gear, one per item
 -- All three answer as browse results (AUCTION_HOUSE_BROWSE_RESULTS_UPDATED/ADDED, BrowseResultInfo.minPrice).
+--   depth : after the last job, C_AuctionHouse.SendSearchQuery(itemKey) for each CHECK row (D-065), answered as
+--           ITEM_SEARCH_RESULTS_UPDATED and judged by the D-051 depth check; never Blizzard's buy frame.
 local _, ns = ...
 local L = ns.L
 
@@ -26,6 +28,7 @@ Steals.MAX_PAGES = 2 -- RequestMoreBrowseResults per job
 Steals.MAX_ROWS = 5 -- STEAL rows in the panel (D-038)
 Steals.SOUND_GAP = 10 -- s between alert sounds
 Steals.SOUND_FALLBACK = 3175 -- SOUNDKIT.MAP_PING (Blizzard_SharedXML/Mainline/SoundKitConstants.lua)
+Steals.MAX_DEPTH = 15 -- automatic depth checks (item searches) per scan, on top of MAX_PER_SCAN (D-065)
 
 local GEAR = { [2] = true, [4] = true } -- Enum.ItemClass.Weapon, Enum.ItemClass.Armor (tools/wowapi.py)
 -- Enum.AuctionHouseFilter quality values Blizzard turns on by default (Mainline AUCTION_HOUSE_DEFAULT_FILTERS).
@@ -419,7 +422,15 @@ function Steals.Stop(reason)
   S.foundCount = n
   if reason == "done" or reason == "budget" then
     local tail = ""
-    if reason == "budget" then tail = L[" (partial: search budget; Scan again in a minute to continue)"] end
+    if reason == "budget" and S.phase == "depth" then
+      tail = L[" (depth checks stopped at the search budget; Search the remaining CHECK rows)"]
+    elseif reason == "budget" then
+      tail = L[" (partial: search budget; Scan again in a minute to continue)"]
+    end
+    if (S.depthSent or 0) > 0 then
+      tail = tail .. format(L[" · depth checks %d: %d falling floors removed, %d steals confirmed"], S.depthSent,
+        S.floors or 0, S.confirmed or 0)
+    end
     if (S.namesMissing or 0) > 0 then tail = tail .. format(L[" · %d gear names still loading"], S.namesMissing) end
     Say(format(L["Steals scan: %d found · queries: %d%s."], n, S.sent, tail))
   elseif reason == "player" or reason == "search" then
@@ -462,11 +473,85 @@ local function FallBack()
   S.queue = q
 end
 
+-- Depth phase (D-065). The CHECK rows still open after the last job, deepest discount first: non-commodity items
+-- (a commodity search answers as commodity results, which the depth check doesn't read) with cached key info.
+local function DepthQueue()
+  local q, AH = {}, C_AuctionHouse
+  if ns.db.stealsDepth == false or not (AH.SendSearchQuery and AH.GetItemKeyInfo) then return q end
+  for _, f in ipairs(Steals.Rows(huge)) do
+    if f.check and type(f.key) == "table" then -- a search always clears check, so a CHECK row is still unsearched
+      local ok, info = pcall(AH.GetItemKeyInfo, f.key)
+      if ok and type(info) == "table" and info.isCommodity == false then
+        q[#q + 1] = { kind = "depth", id = f.id }
+      end
+    end
+  end
+  return q
+end
+
+-- One depth step: the query in flight answered or timed out, then the next row that is still a CHECK (a browse or a
+-- search of your own may have removed or confirmed it meanwhile; a new price is checked at that price). Same pacing
+-- and budget rules as the jobs (D-036), its own cap MAX_DEPTH.
+local function DepthTick(now)
+  if S.awaiting then
+    if now - S.sentAt < Steals.TIMEOUT then return end
+    S.awaiting = nil -- no answer: leave the row a CHECK
+    S.timeouts = (S.timeouts or 0) + 1
+  end
+  if now - (S.lastSend or -huge) < Steals.GAP then return end
+  local AH = C_AuctionHouse
+  if AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady() then
+    S.waitSince = S.waitSince or now
+    if now - S.waitSince > 2 * Steals.TIMEOUT then return Steals.Stop("budget") end
+    return
+  end
+  S.waitSince = nil
+  local job, f
+  repeat
+    S.di = S.di + 1
+    job = S.depth[S.di]
+    f = job and found[job.id]
+  until not job or (f and f.check and type(f.key) == "table")
+  S.job = job
+  if not job then return Steals.Stop("done") end
+  if S.depthSent >= Steals.MAX_DEPTH or Free() < Steals.RESERVE or not ns.Throttle.Take() then
+    return Steals.Stop("budget")
+  end
+  S.sent, S.depthSent = S.sent + 1, S.depthSent + 1
+  S.lastSend, S.sentAt, S.awaiting = now, now, true -- in flight BEFORE the call: replies are synchronous
+  local ok, err = pcall(AH.SendSearchQuery, f.key, Sorts(), true)
+  if not ok then
+    S.awaiting = nil
+    S.errors = (S.errors or 0) + 1
+    S.lastError = tostring(err)
+  end
+  Refresh()
+end
+
+-- The jobs are done: depth-check the CHECK rows (D-065), else the scan ends.
+local function StartDepth()
+  S.depth, S.di = DepthQueue(), 0
+  if #S.depth == 0 then return Steals.Stop("done") end
+  S.phase, S.job = "depth", nil
+end
+
+-- A depth reply: ITEM_SEARCH_RESULTS_UPDATED for the item in flight. Judges it as the scan's own (quiet) check.
+function Steals.OnDepthReply(itemKey)
+  local job = S.job
+  local mine = S.active and S.awaiting and S.phase == "depth" and job and type(itemKey) == "table"
+    and itemKey.itemID == job.id
+  local r = Steals.OnItemSearch(itemKey, mine)
+  if not mine then return end
+  S.awaiting = nil
+  if r == "floor" then S.floors = S.floors + 1 elseif r == "steal" then S.confirmed = S.confirmed + 1 end
+end
+
 -- One step of the scan. Returns nothing; safe to call any time.
 function Steals.Tick()
   if not S.active then return end
   if not AHOpen() or not Steals.On() then return Steals.Stop("closed") end
   local now = GetTime()
+  if S.phase == "depth" then return DepthTick(now) end
   local job = S.job
   if S.awaiting then
     if now - S.sentAt < Steals.TIMEOUT then return end
@@ -507,7 +592,7 @@ function Steals.Tick()
       end
     until job ~= false
     S.job = job
-    if not job then return Steals.Stop("done") end
+    if not job then return StartDepth() end
   end
   if S.sent >= Steals.MAX_PER_SCAN or Free() < Steals.RESERVE or not ns.Throttle.Take() then
     if not wantMore then S.qi = S.qi - 1 end -- not sent: the next scan starts here
@@ -535,7 +620,7 @@ end
 -- A browse reply arrived (or failed): the query in flight is answered.
 local function Answered(failed)
   local job = S.job
-  if not (S.active and S.awaiting and job) then return end
+  if not (S.active and S.awaiting and job) or S.phase == "depth" then return end
   S.awaiting = nil
   job.answered = true
   -- A keys reply holds every requested key (at most CHUNK): it is complete, and RequestMoreBrowseResults after it
@@ -582,6 +667,7 @@ function Steals.Scan()
   for i = 1, start - 1 do q[#q + 1] = jobs[i] end
   S.queue, S.qi, S.sent, S.job, S.awaiting = q, 0, 0, nil, nil
   S.timeouts, S.errors, S.namesMissing, S.result, S.lastSend, S.waitSince = 0, 0, 0, nil, nil, nil
+  S.phase, S.depth, S.di, S.depthSent, S.floors, S.confirmed = nil, nil, 0, 0, 0, 0
   S.active, S.startedAt = true, GetTime()
   if ns.Panel and ns.Panel.SetMode then ns.Panel.SetMode("steals", true) end
   if ticker then ticker:SetScript("OnUpdate", function() Steals.Tick() end) end
@@ -601,6 +687,9 @@ end
 
 function Steals.StatusText()
   if not Steals.On() then return "" end
+  if S.active and S.phase == "depth" then
+    return format(L["Steals: checking depth %d/%d..."], math.max(S.di, 1), #S.depth)
+  end
   if S.active then return format(L["Steals: scanning %d/%d..."], math.max(S.qi, 1), #S.queue) end
   local n = 0
   for _ in pairs(found) do n = n + 1 end
@@ -622,9 +711,9 @@ function Steals.StatusLine()
     return L["steals: no list in the current plan"]
   end
   local age = ns.Plan.ParseTime(s.generated)
-  return format(L["steals: %s · %d watched (house %s, %s old) · sound %s"], ns.db.steals == false and "off" or "on",
+  return format(L["steals: %s · %d watched (house %s, %s old) · sound %s · depth checks %s"], ns.db.steals == false and "off" or "on",
     Steals.Count(), tostring(s.house or Steals.ActiveHouse()), age and ns.Plan.AgeText(math.max(0, GetServerTime() - age)) or "?",
-    ns.db.stealsSound == false and "off" or "on")
+    ns.db.stealsSound == false and "off" or "on", ns.db.stealsDepth == false and "off" or "on")
 end
 
 -- Tooltip line for an item that is only in the steals list (D-039; the plan line wins elsewhere).
@@ -647,7 +736,7 @@ function Steals.TooltipLine(id)
 end
 
 ----------------------------------------------------------------------------------------------------
--- /wuwei steals [on|off|scan|stop|sound [on|off]]
+-- /wuwei steals [on|off|scan|stop|sound [on|off]|depth [on|off]]
 ----------------------------------------------------------------------------------------------------
 function Steals.Slash(arg)
   local sub, rest = (arg or ""):lower():match("^(%S*)%s*(%S*)")
@@ -666,8 +755,12 @@ function Steals.Slash(arg)
     if rest == "on" then ns.db.stealsSound = true
     elseif rest == "off" then ns.db.stealsSound = false
     else ns.db.stealsSound = ns.db.stealsSound == false end
+  elseif sub == "depth" then -- automatic depth checks after a scan (D-065), default on
+    if rest == "on" then ns.db.stealsDepth = true
+    elseif rest == "off" then ns.db.stealsDepth = false
+    else ns.db.stealsDepth = ns.db.stealsDepth == false end
   elseif sub ~= "" then
-    Say(L["usage: /wuwei steals [on | off | scan | stop | sound [on|off]]"])
+    Say(L["usage: /wuwei steals [on | off | scan | stop | sound [on|off] | depth [on|off]]"])
     return
   end
   Say(Steals.StatusLine())
@@ -713,7 +806,9 @@ local function Lowest(itemKey, pct)
   return lowest, count, second
 end
 
-function Steals.OnItemSearch(itemKey)
+-- auto: the scan's own depth check (D-065): a falling floor is counted, not announced; a confirmed steal also sounds.
+-- Returns "floor" | "steal" | "over" when it judged the item, else nil.
+function Steals.OnItemSearch(itemKey, auto)
   if not Steals.On() or type(itemKey) ~= "table" then return end
   local id = itemKey.itemID
   local e = id and Steals.Entry(id)
@@ -731,11 +826,12 @@ function Steals.OnItemSearch(itemKey)
   local tail = partial and L[" (partial results)"] or ""
   local v = verdict[id]
   if count > nearMax then
-    if not (v and v.floor and v.price == lowest and v.count == count) then
+    if not auto and not (v and v.floor and v.price == lowest and v.count == count) then
       Say(format(L["%s: %d listed within %d%% of %s: falling floor, not a steal"], ItemLink(id), count, pct, Money(lowest)) .. tail)
     end
     verdict[id] = { floor = true, price = lowest, count = count }
     found[id] = nil
+    return "floor"
   elseif lowest <= e.buyMax then
     local f = found[id]
     if f and f.price == lowest then
@@ -750,12 +846,15 @@ function Steals.OnItemSearch(itemKey)
       local nextText = second and format(L[" · next %s (%.1fx)"], Money(second), second / lowest) or L[" · only listing"]
       Say(format(L["%s: STEAL confirmed, %d near %s"], ItemLink(id), count, Money(lowest)) .. nextText .. " · "
         .. ConfText(f) .. tail)
+      if auto then PlayAlert() end
     end
     verdict[id] = { price = lowest, count = count }
     notified[id], notifiedCheck[id] = math.min(notified[id] or lowest, lowest), false
+    return "steal"
   else
     verdict[id] = nil -- above the alert price: not a steal (D-037)
     found[id] = nil
+    return "over"
   end
 end
 
@@ -818,7 +917,7 @@ function H.AUCTION_HOUSE_BROWSE_RESULTS_ADDED(added)
   if Steals.On() then Steals.Harvest(added) end
   Answered(false)
 end
-function H.ITEM_SEARCH_RESULTS_UPDATED(itemKey) Steals.OnItemSearch(itemKey) end
+function H.ITEM_SEARCH_RESULTS_UPDATED(itemKey) Steals.OnDepthReply(itemKey) end
 function H.AUCTION_HOUSE_BROWSE_FAILURE() Answered(true) end
 function H.AUCTION_HOUSE_NEW_RESULTS_RECEIVED(itemKey)
   if itemKey == nil then Answered(false) end -- nil payload = a browse query (doc comment)

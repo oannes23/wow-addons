@@ -42,7 +42,7 @@ local function rowsFor(pred)
     if pred(id) then
       for _, l in ipairs(ls) do
         out[#out+1] = { itemKey = { itemID = id, itemLevel = l[2] or 0, itemSuffix = 0, battlePetSpeciesID = 0 },
-                        minPrice = l[1], totalQuantity = 1, containsOwnerItem = false }
+                        minPrice = l[1], totalQuantity = l[3] or 1, containsOwnerItem = false }
       end
     end
   end
@@ -107,12 +107,18 @@ C_AuctionHouse.RequestMoreBrowseResults = function()
   if moreRows then fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", moreRows) end
 end
 C_AuctionHouse.IsThrottledMessageSystemReady = function() return ready end
+-- Item search (D-065 depth checks): answers synchronously as ITEM_SEARCH_RESULTS_UPDATED (itemSearch = "sync"), or never.
+itemSearch = "sync"
+C_AuctionHouse.SendSearchQuery = function(key, sorts, separateOwnerItems)
+  aq[#aq+1] = { kind = "item", id = key.itemID, ilvl = key.itemLevel, sorts = sorts, t = now }
+  if itemSearch == "sync" then fire("ITEM_SEARCH_RESULTS_UPDATED", key, nil) end
+end
 C_AuctionHouse.GetItemKeyInfo = function(key) return { isCommodity = COMMOD[key.itemID] or false } end
 C_AuctionHouse.MakeItemKey = function(id, ilvl, suffix, species)
   return { itemID = id, itemLevel = ilvl or 0, itemSuffix = suffix or 0, battlePetSpeciesID = species or 0 }
 end
 for _, n in ipairs({ "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity", "PlaceBid", "CancelAuction",
-    "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "SendSearchQuery",
+    "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase",
     "SendSellSearchQuery", "ReplicateItems", "StartItemBuyout" }) do
   C_AuctionHouse[n] = function() forbidden[#forbidden+1] = n end
 end
@@ -148,10 +154,11 @@ def boot(plan_lua=None):
 
 
 def live(rt, g, **kw):
-    """live(rt, g, i13518=[(200000,)], ...) sets LIVE listings."""
+    """live(rt, g, i13518=[(200000,)], ...) sets LIVE listings: (minPrice, itemLevel, totalQuantity)."""
     t = rt.eval("{}")
     for k, rows in kw.items():
-        t[int(k[1:])] = rt.eval("{" + ",".join("{%d,%d}" % (r[0], r[1] if len(r) > 1 else 0) for r in rows) + "}")
+        t[int(k[1:])] = rt.eval("{" + ",".join("{%d,%d,%d}" % (r[0], r[1] if len(r) > 1 else 0, r[2] if len(r) > 2 else 1)
+                                               for r in rows) + "}")
     g.LIVE = t
 
 
@@ -732,6 +739,134 @@ def test_depth_check_on_item_search():
     no_forbidden(g)
 
 
+def items_searched(g):
+    return [int(q.id) for q in g.aq.values() if q.kind == "item"]
+
+
+def depth_setup(**kw):
+    """Plan 114: recipe 13518 (fair 45g, alert 22.5g) and pet 8485 (fair 12g, alert 6g), both live under the alert with
+    more listings than near.max (2): two CHECK rows after the keys pass."""
+    rt, ns, g = boot2(plan_by_house(), 114)
+    live(rt, g, i13518=[(200000, 0, 5)], i8485=[(50000, 0, 4)])
+    rt.execute("ISR[13518] = { {200000,1}, {205000,1}, {210000,1}, {219000,1} }")     # 4 within 10%: falling floor
+    rt.execute("ISR[8485] = { {50000,1}, {110000,1}, {115000,1}, {118000,1} }")       # alone at the bottom: a steal
+    for k, v in kw.items():
+        setattr(g, k, v)
+    return rt, ns, g
+
+
+def test_auto_depth_after_scan():
+    """D-065: after the keys pass the scan item-searches each CHECK row itself (deepest discount first), quietly drops
+    falling floors, announces confirmed steals with a sound, and reports the counts; bounded and cancellable."""
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    before = len(g.printed)
+    assert S.Scan() is True
+    run(g, ns)
+    o = out(g, before)
+    assert items_searched(g) == [8485, 13518], items_searched(g)          # 42 % of fair before 44 %
+    assert qs(g)[-2:] == ["item", "item"] and qs(g)[0] == "keys"           # after the keys pass, never before it
+    assert found_ids(ns) == [8485] and rows_ui(ns)[0][0] == "STEAL"
+    assert "STEAL confirmed, 1 near 5g" in o and "falling floor, not a steal" not in o, o
+    assert "depth checks 2: 1 falling floors removed, 1 steals confirmed" in o, o
+    assert len(g.sounds) == 1                                             # the confirmed steal; CHECKs were quiet
+    for q in g.aq.values():
+        if q.kind == "item":
+            assert q.sorts[1].sortOrder == 0 and q.sorts[1].reverseSort is False
+    assert ns.Steals.state.depthSent == 2 and ns.Steals.state.sent == len(g.aq)
+    no_forbidden(g)
+    # the next scan forgets nothing it should: the floor stays gone, the steal stays confirmed, no repeat searches
+    n = len(g.aq)
+    S.Scan(); run(g, ns)
+    assert items_searched(g)[2:] == [] and found_ids(ns) == [8485], items_searched(g)
+    assert len(g.aq) == n + 1
+
+    # commodities are skipped (their search answers as commodity results the depth check can't read)
+    rt, ns, g = depth_setup()
+    rt.execute("COMMOD[8485] = true")
+    ns.Steals.Scan(); run(g, ns)
+    assert items_searched(g) == [13518] and found_ids(ns) == [8485] and ns.Steals.found[8485].check
+
+    # switched off: no item searches, both rows stay CHECK
+    rt, ns, g = depth_setup()
+    g.WuweiDB.stealsDepth = False
+    before = len(g.printed)
+    ns.Steals.Scan(); run(g, ns)
+    assert items_searched(g) == [] and found_ids(ns) == [8485, 13518] and "depth checks" not in out(g, before)
+    ns.Steals.Slash("depth")
+    assert g.WuweiDB.stealsDepth is True and "depth checks on" in out(g, before)
+    ns.Steals.Slash("depth off")
+    assert g.WuweiDB.stealsDepth is False
+
+    # its own cap: one depth check, the rest left as CHECK and the summary says so
+    rt, ns, g = depth_setup()
+    ns.Steals.MAX_DEPTH = 1
+    before = len(g.printed)
+    ns.Steals.Scan(); run(g, ns)
+    o = out(g, before)
+    assert items_searched(g) == [8485] and found_ids(ns) == [8485, 13518] and ns.Steals.found[13518].check
+    assert "depth checks stopped at the search budget; Search the remaining CHECK rows" in o and "depth checks 1:" in o, o
+
+    # the shared throttle reserve still applies: no tokens to spare, no depth checks
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and S.state.phase != "depth":
+        g.now += 0.6; S.Tick()
+    for _ in range(int(ns.Throttle.Free()) - S.RESERVE + 1):
+        ns.Throttle.Take()
+    run(g, ns)
+    assert items_searched(g) == [] and S.state.result == "budget"
+
+    # no answer: skipped after the timeout, the row stays a CHECK; a stray reply or browse event doesn't count as one
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
+        g.now += 0.6; S.Tick()
+    assert items_searched(g) == [8485]
+    # a search reply that isn't ours (Blizzard's buy frame refreshing 13518) is judged as yours, not counted as the depth
+    # check, and settles 13518: only one listing near 20g, so a confirmed STEAL
+    rt.execute("ISR[13518] = { {200000,1}, {400000,1} }")
+    search_event(rt, g, 13518)
+    g.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); g.fire("AUCTION_HOUSE_NEW_RESULTS_RECEIVED", None)
+    assert S.state.awaiting and S.state.confirmed == 0 and not S.found[13518].check
+    run(g, ns)
+    assert items_searched(g) == [8485], items_searched(g)                  # 13518 is settled: not searched again
+    assert found_ids(ns) == [8485, 13518] and S.found[8485].check and S.state.timeouts == 1
+
+    # a row that is gone or repriced meanwhile: gone is skipped, a new lower price is still checked, with its new key
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
+        g.now += 0.6; S.Tick()
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 13518, itemLevel = 7 }, minPrice = 190000, totalQuantity = 6 } }"))
+    assert S.found[13518].check and S.found[13518].price == 190000
+    run(g, ns)
+    assert items_searched(g) == [8485, 13518] and list(g.aq.values())[-1].ilvl == 7       # the key the new listing came with
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
+        g.now += 0.6; S.Tick()
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 13518 }, minPrice = 300000, totalQuantity = 5 } }"))  # above its alert
+    run(g, ns)
+    assert items_searched(g) == [8485] and found_ids(ns) == [8485]
+
+    # your own Search click while a depth check runs: the scan stops before your search goes out (D-057)
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
+        g.now += 0.6; S.Tick()
+    before = len(g.printed)
+    ns.Panel.Search(13518)
+    assert not S.state.active and "stopped because you searched" in out(g, before)
+    assert S.StatusText().endswith("stopped") or "stopped" in strip(S.StatusText())
+    no_forbidden(g)
+
+
 def test_resale_text():
     rt, ns, g = boot2(plan_by_house(), 117)
     S = ns.Steals
@@ -768,7 +903,7 @@ def test_resale_text():
 
 FORBIDDEN = re.compile(
     r"C_AuctionHouse\s*[.:]\s*(PostItem|PostCommodity|ConfirmPost\w*|PlaceBid|StartCommoditiesPurchase|ConfirmCommoditiesPurchase|"
-    r"CancelCommoditiesPurchase|CancelAuction|CancelSell|StartItemBuyout|SendSearchQuery|SendSellSearchQuery|ReplicateItems)\b|"
+    r"CancelCommoditiesPurchase|CancelAuction|CancelSell|StartItemBuyout|SendSellSearchQuery|ReplicateItems)\b|"
     r"[:.]\s*(PostItem|PostCommodity|ConfirmPost|StartPost|StartItemBuyout|Click)\s*\(|HasRestrictions|hooksecurefunc\s*\(\s*C_AuctionHouse")
 
 
@@ -781,8 +916,13 @@ def test_grep_safety():
     h = next(i for i, l in enumerate(src, 1) if l.startswith("local H = {}"))
     for n, line in enumerate(src[h:], h + 1):
         code = line.split("--", 1)[0]
-        assert not re.search(r"\b(Send|Steals\.Tick|Steals\.Scan|SearchForItemKeys|SendBrowseQuery|RequestMoreBrowseResults)\s*\(", code), \
+        assert not re.search(r"\b(Send|Steals\.Tick|Steals\.Scan|SearchForItemKeys|SendBrowseQuery|RequestMoreBrowseResults|SendSearchQuery)\b", code), \
             f"Steals.lua:{n}: event-side code sends a query: {line.strip()}"
+    # The item search is sent from exactly one place: the depth step, inside the click-started scan (D-065)
+    calls = [n for n, line in enumerate(src, 1) if re.search(r"SendSearchQuery\s*[,(]", line.split("--", 1)[0])]
+    depth = next(i for i, l in enumerate(src, 1) if l.startswith("local function DepthTick"))
+    end = next(i for i, l in enumerate(src, 1) if i > depth and l.startswith("end"))
+    assert len(calls) == 1 and depth < calls[0] < end, calls
     # Keys.lua gained nothing for steals (D-038), and Bindings.xml is unchanged
     assert "Steals" not in (ROOT / "Keys.lua").read_text()
     assert (ROOT / "Bindings.xml").read_text().count("<Binding ") == 2
@@ -822,6 +962,7 @@ def main():
     test_block_selection_by_house()
     test_steal_vs_check_by_total_quantity()
     test_depth_check_on_item_search()
+    test_auto_depth_after_scan()
     test_resale_text()
     test_grep_safety()
     print("Wuwei steals harness: OK")

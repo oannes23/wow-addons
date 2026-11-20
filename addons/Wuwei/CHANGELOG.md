@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.0
+- **Steal scans check their own CHECK rows** (SPEC D-065). After the scan, Wuwei runs the depth check (the Search you used to click) on every CHECK row itself, best discount first. Falling floors vanish quietly; a real steal turns into a STEAL row with its chat line and a ping. The scan summary says how many of each. It uses at most 15 extra searches per scan and stops for your own Search click as before. Items that stack (commodities) are left for you to Search. Turn it off with `/wuwei steals depth off`.
+
 ## 0.8.0
 - **Vendor flips** (SPEC D-061). When you talk to a vendor, Wuwei checks everything it sells against auction house prices at both houses, after the AH cut and the deposit of one expired listing. If something is worth buying to resell (at least 10s profit per purchase and 20% of its price), chat says so once per visit, and a small Wuwei list opens beside the vendor window with the price, the house to sell at, the profit, a confidence and how old the price data is. Wuwei never buys anything; you click.
   - **Today's auction house counts.** If the AH already has a pile listed cheaper than the usual sale price, the value is the current lowest price; if it's at or under the vendor's price, there's no flip.

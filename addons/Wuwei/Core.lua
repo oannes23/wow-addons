@@ -1,6 +1,7 @@
 -- Wuwei · WoW: Forever (Interface 16001, WOW_PROJECT_CAMELOT)
 -- Phase 1: plan data, tooltip line, AH side panel, house detection. Phase 2: post helper, trade ledger.
 -- Phase 2b: steals watchlist scan (Steals.lua). Phase 2c: two-house price block on tooltips (Prices.lua).
+-- 0.8.0: vendor flips (Vendor.lua), Athanor shopping list (Shop.lua), best-exit line, when to post (Markets.lua).
 -- No AH data here is secret-valued.
 local addonName, ns = ...
 
@@ -15,6 +16,7 @@ local DEFAULTS = {
   steals = true, -- steals watchlist: scan button, harvest, alerts, tooltip line (SPEC D-040)
   stealsSound = true, -- alert sound on a new steal
   prices = "full", -- two-house price block on item tooltips: "full" | "short" | "off" (SPEC D-044)
+  vendor = true, -- vendor flip alerts at merchants (SPEC D-061); WuweiDB.vendorStock remembers limited-stock flips
   house = nil, -- manual override (house id); nil = auto-detect
 }
 
@@ -48,6 +50,13 @@ local function Status()
   Say(format("ledger entries: %d | post helper: %s", #ns.Ledger.Entries(), tostring(ns.db.post)))
   Say(ns.Steals.StatusLine())
   Say(ns.Prices.StatusLine())
+  local remembered = 0
+  for _, v in pairs(type(ns.db.vendorStock) == "table" and ns.db.vendorStock or {}) do
+    if type(v) == "table" and type(v.items) == "table" then for _ in pairs(v.items) do remembered = remembered + 1 end end
+  end
+  Say(format("vendor flips: %s · %d limited-stock items remembered (/wuwei vendors)", ns.db.vendor == false and "off" or "on",
+    remembered))
+  if ns.Vendor.lastError then Say("vendor check error: " .. ns.Vendor.lastError) end
 end
 
 local function Probe()
@@ -71,7 +80,7 @@ local function OnSlash(msg)
     end
   elseif cmd == "toggle" then
     ns.db.enabled = not ns.db.enabled
-    if not ns.db.enabled then ns.Panel.Hide() ns.Post.Hide() ns.Keys.Banner.Hide() ns.Steals.Stop("off") end
+    if not ns.db.enabled then ns.Panel.Hide() ns.Post.Hide() ns.Keys.Banner.Hide() ns.Steals.Stop("off") ns.Vendor.Hide() end
     Say(format("enabled: %s", tostring(ns.db.enabled)))
   elseif cmd == "shuttle" then
     local arg = rest:lower()
@@ -104,6 +113,8 @@ local function OnSlash(msg)
     ns.Keys.Slash(rest)
   elseif cmd == "steals" then
     ns.Steals.Slash(rest)
+  elseif cmd == "vendor" or cmd == "vendors" then
+    ns.Vendor.Slash(cmd, rest)
   elseif cmd == "prices" then
     if ns.Prices.Slash(rest) then
       Say(ns.Prices.StatusLine())
@@ -112,7 +123,7 @@ local function OnSlash(msg)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post | ledger [clear confirm] | keys [default] | "
-      .. "steals [on|off|scan|sound] | prices [full|short|off] | probe]")
+      .. "steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -125,6 +136,7 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   ns.Post.Init()
   ns.Keys.Init()
   ns.Steals.Init()
+  ns.Vendor.Init()
 end)
 
 SLASH_WUWEI1 = "/wuwei"

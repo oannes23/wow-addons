@@ -21,6 +21,13 @@ function Post.Cut(house)
   return (house == ns.Plan.BLACKWATER) and Post.CUT_BLACKWATER or Post.CUT_FACTION, true
 end
 
+-- Deposit per hour as a share of the vendor sell price: faction 2.5 %, Blackwater 12.5 % (P-014, [INGAME]). Used by the
+-- vendor flips (D-061) and the best-exit line (D-063); the post box itself asks Blizzard for the exact deposit.
+Post.RATE_FACTION, Post.RATE_BLACKWATER = 0.025, 0.125
+function Post.DepositRate(house)
+  return (house == ns.Plan.BLACKWATER) and Post.RATE_BLACKWATER or Post.RATE_FACTION
+end
+
 local function Round(x) return floor(x + 0.5) end
 
 -- Pure. s = { itemID, qty, unit (typed per-unit price, copper, 0/nil = none), deposit, house, duration, vendor }.
@@ -91,6 +98,7 @@ function Post.Lines(c)
     lines[#lines + 1] = L["no price yet"]
   end
   lines[#lines + 1] = c.basis and format(L["cost basis %s/unit (%d held)"], Money(c.basis), c.basisQty) or L["cost basis: none on record"]
+  if c.hours then lines[#lines + 1] = "|cffa0a0a0" .. c.hours .. "|r" end -- when to post (D-064)
   for _, w in ipairs(c.warnings) do lines[#lines + 1] = RED .. "! " .. w.text .. "|r" end
   return lines
 end
@@ -152,7 +160,7 @@ end
 
 local function Build()
   local f = CreateFrame("Frame", "WuweiPostFrame", UIParent) -- named for /fstack; not an API surface
-  f:SetSize(380, 112)
+  f:SetSize(380, 126)
   f:SetFrameStrata("HIGH")
   local bg = f:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
@@ -185,6 +193,7 @@ function Post.Update()
   if not s then return Post.Hide() end
   local c = Post.Compute(s)
   c.durationAssumed = s.durationAssumed
+  c.hours = ns.Markets and s.house and ns.Markets.PostHint(s.house, s.itemID) or nil
   if not Post.frame then Post.frame = Build() end
   Place(Post.frame)
   Post.frame.text:SetText(table.concat(Post.Lines(c), "\n"))

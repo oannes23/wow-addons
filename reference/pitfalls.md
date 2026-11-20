@@ -90,3 +90,8 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Symptom: Wuwei's steals scan was running; the player clicked Search on a steal it had just found. Blizzard's buy frame hung, and after reopening the AH the listing was gone.
 - Cause [INFER]: AH searches go through a client-side throttled-message queue (`AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED/SENT/DROPPED`, `IsThrottledMessageSystemReady`). The scan kept sending `SearchForItemKeys` on its own schedule. Its next query evidently replaced the player's queued item search, which was then dropped. Blizzard's buy frame doesn't handle a drop, so it waits forever.
 - Rule: any background query loop must stop **before** the player's own search is sent, and a post-hook on Blizzard's search methods (`QueryItem`, `SendBrowseQueryInternal`) must stop it for searches made in Blizzard's UI. If the addon sends the search itself, resend it on `..._MESSAGE_DROPPED` once the queue is ready. Cap the resends.
+
+## P-019 · A secret mock loaded after the addon tests nothing: file-top `local type = type` captured the real one (2026-11-20)
+- Symptom: Wuwei 0.8.0's harness passed with the `issecretvalue` guard removed from `Vendor.lua`'s `Num` (a mutation check survived).
+- Cause [SRC: lupa harness]: the `newproxy` secret mock overrides the global `type` so a secret reports "number"/"string". The addon's files upvalue `type` at load time, so a mock executed after boot never reaches them: a secret then reads as `userdata`, and the type check rejects it before the missing secret test can matter.
+- Rule: load secret mocks **before** the addon files (`boot(extra=...)`), and mutation-check each secret guard; a surviving guard mutant usually means the mock isn't in effect.

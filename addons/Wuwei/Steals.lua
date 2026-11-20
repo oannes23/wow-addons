@@ -117,6 +117,14 @@ local function Step(v, steps, otherwise)
   return steps[#steps][3]
 end
 
+-- The fair and resale factors, shared with the vendor flip confidence (Vendor.lua, D-061).
+function Steals.FairFactor(n, basis)
+  if basis == "listings" then return Steals.CONF_LISTINGS end
+  return Step(n, { { 20, 1.0 }, { 8, 0.85 }, { 3, 0.7, 0.5 } }, 0.7)
+end
+function Steals.ResaleFactor(perDay) return Step(perDay, { { 3, 1.0 }, { 1, 0.85 }, { 0.3, 0.7, 0.5 } }, 0.75) end
+function Steals.ConfLabel(c) return c >= Steals.CONF_HIGH and "high" or (c >= Steals.CONF_MED and "med" or "low") end
+
 -- f: a found row { price, fair, qty, second?, searched?, n?, perDay?, sell?, basis? }. Returns pct (0-100), label, factors.
 function Steals.Confidence(f, house)
   local gap
@@ -129,8 +137,7 @@ function Steals.Confidence(f, house)
   else
     gap = (f.qty == 1 and 0.8) or (f.qty == 2 and 0.6) or (type(f.qty) == "number" and 0.4) or 0.6
   end
-  local fair = f.basis == "listings" and Steals.CONF_LISTINGS or Step(f.n, { { 20, 1.0 }, { 8, 0.85 }, { 3, 0.7, 0.5 } }, 0.7)
-  local resale = Step(f.perDay, { { 3, 1.0 }, { 1, 0.85 }, { 0.3, 0.7, 0.5 } }, 0.75)
+  local fair, resale = Steals.FairFactor(f.n, f.basis), Steals.ResaleFactor(f.perDay)
   local haul = (type(f.sell) == "number" and house and f.sell ~= house) and 0.9 or 1
   local c = gap * fair * resale * haul
   local label = c >= Steals.CONF_HIGH and "high" or (c >= Steals.CONF_MED and "med" or "low")

@@ -157,12 +157,14 @@ def test_post_call_wiring():
         return [tuple(strip(x) for x in r.values()) for r in tip.out.values()]
 
     out = run("{ id = 2589, lines = { { type = 11, price = 10 } } }")
-    assert out[0] == ("Horde (here)", "sells 20c · floor 18c · 85/d") and len(out) == 7, out
+    assert out[0] == ("Horde (here)", "sells 20c · floor 18c · 85/d") and len(out) == 8, out
+    # Best exit (D-063): Horde net of 5% cut (19c) less one 24 h deposit (10c vendor x 2.5% x 24 = 6c) beats vendor
+    assert out[-2] == ("Best", "sell at Horde ~13c · vendor 10c"), out[-2]
     assert out[-1] == ("Wuwei: BUY ≤ 35c · ref 40c · 42m",)                      # plan line stays last
     assert run("{ id = 2589 }", isShopping=True) == [("Wuwei: BUY ≤ 35c · ref 40c · 42m",)]
     tip.isShopping = None
     g.WuweiDB.prices = "short"
-    assert len(run("{ id = 2589 }")) == 4                                      # 2 headlines + haul + plan line
+    assert len(run("{ id = 2589 }")) == 5                                      # 2 headlines + haul + best + plan line
     g.WuweiDB.prices = "off"
     assert run("{ id = 2589 }") == [("Wuwei: BUY ≤ 35c · ref 40c · 42m",)]
     g.WuweiDB.prices = "full"

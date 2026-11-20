@@ -225,7 +225,7 @@ def test_markets_view_d058():
     assert P.Sector() is None and P.Mode() == "markets"                     # the tab is remembered
     # Tabs show which is active
     labels = [strip(b.label) for b in f.tabs.values()]
-    assert labels == ["Steals", "[Markets]", "Plays"], labels
+    assert labels == ["Steals", "[Markets]", "Plays", "Shop"], labels
     f.tabs[1].scripts.OnClick(f.tabs[1]); assert P.Mode() == "steals" and strip(f.tabs[1].label) == "[Steals]"
     # A house without a block / a plan without markets: a status line, no rows
     g.WuweiDB.house = 117; P.SetMode("markets")

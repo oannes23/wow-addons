@@ -56,14 +56,14 @@ local function ItemName(id)
 end
 
 Panel.MAX_ROWS = MAX_ROWS
-Panel.MODES = { "steals", "markets", "plays" }
-local MODE_LABEL = { steals = L["Steals"], markets = L["Markets"], plays = L["Plays"] }
+Panel.MODES = { "steals", "markets", "plays", "shop" }
+local MODE_LABEL = { steals = L["Steals"], markets = L["Markets"], plays = L["Plays"], shop = L["Shop"] }
 local drill -- markets: the open sector key, or nil for the overview
 
--- Current mode (D-058): steals | markets | plays, remembered in WuweiDB.panelMode (default steals).
+-- Current mode (D-058): steals | markets | plays | shop (D-062), remembered in WuweiDB.panelMode (default steals).
 function Panel.Mode()
   local m = ns.db and ns.db.panelMode
-  if m == "markets" or m == "plays" or m == "steals" then return m end
+  if MODE_LABEL[m] then return m end
   return "steals"
 end
 
@@ -117,8 +117,10 @@ end
 function Panel.BuildRows(house, mode)
   mode = mode or Panel.Mode()
   if mode == "steals" then return Panel.StealRows(MAX_ROWS) end
-  if mode == "markets" then
-    local rows = ns.Markets and ns.Markets.Rows(house, drill, MAX_ROWS) or {}
+  if mode == "markets" or mode == "shop" then
+    local rows
+    if mode == "shop" then rows = ns.Shop and ns.Shop.Rows(house, MAX_ROWS) or {} -- Athanor's list (D-062)
+    else rows = ns.Markets and ns.Markets.Rows(house, drill, MAX_ROWS) or {} end
     for _, r in ipairs(rows) do if r.id and not r.name then r.name = ItemName(r.id) end end
     return rows
   end
@@ -222,7 +224,7 @@ end
 
 function Panel.PendingRetry() return retry end
 
-local TOP = 66 -- y offset of the first row: header, tabs, status line above it
+local TOP = 78 -- y offset of the first row: header, tabs, a status line of up to two lines above it
 
 local function MakeRow(parent, i)
   local row = CreateFrame("Frame", nil, parent)
@@ -237,8 +239,8 @@ local function MakeRow(parent, i)
   end
   row.signal = fs(58, 0)
   row.name = fs(150, 60)
-  row.rule = fs(230, 214)
-  row.gain = fs(50, 446, "RIGHT")
+  row.rule = fs(250, 214)
+  row.gain = fs(50, 466, "RIGHT")
   row.button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
   row.button:SetSize(60, ROW_H - 2)
   row.button:SetPoint("RIGHT", row, "RIGHT", 0, 0)
@@ -302,6 +304,7 @@ local function EmptyText(mode, house)
     return L["No steals found this visit."]
   end
   if mode == "markets" then return "" end -- the status line explains a missing block
+  if mode == "shop" then return ns.Shop and ns.Shop.EmptyText(house) or "" end
   return L["No plays for this house in the current plan."]
 end
 
@@ -321,6 +324,8 @@ function Panel.Refresh()
   elseif mode == "markets" then
     status = ns.Markets and house and ns.Markets.StatusText(house, drill) or ""
     if drill then action = L["Back"] end
+  elseif mode == "shop" then
+    status = ns.Shop and house and ns.Shop.StatusText(house, nil, MAX_ROWS) or ""
   end
   f.steals:SetText(status)
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end

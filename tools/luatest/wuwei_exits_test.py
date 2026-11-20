@@ -119,7 +119,7 @@ def test_tooltip_wiring():
     ns.PRICES = None  # no AH block: the uses block still shows
     r = ns.Tooltip.PriceRows(6289, None)
     got = [strip(x[1]) for x in r.values()]
-    assert got[0] == "Vendor" and got[1] == "Best use", got
+    assert got[0] == "Best" and got[1] == "Vendor" and got[2] == "Best use", got  # best-exit line first (D-063)
 
 
 def main():

@@ -5,8 +5,9 @@
 local _, ns = ...
 local L = ns.L
 
-local type, ipairs, format, floor, abs, log, sqrt, sort, max =
-  type, ipairs, string.format, math.floor, math.abs, math.log, math.sqrt, table.sort, math.max
+local type, ipairs, pairs, tonumber, pcall, format, floor, abs, log, sqrt, sort, max, concat =
+  type, ipairs, pairs, tonumber, pcall, string.format, math.floor, math.abs, math.log, math.sqrt, table.sort, math.max,
+  table.concat
 
 local Markets = {}
 ns.Markets = Markets
@@ -74,7 +75,8 @@ function Markets.Rows(house, sectorKey, limit)
     if #rows >= limit then return rows end
     rows[#rows + 1] = {
       sector = s.key, signal = Markets.Pct(s.chg24), signalRaw = true, name = s.name or s.key,
-      rule = "7d " .. Markets.Pct(s.chg7) .. " · " .. format(L["%d up / %d down"], s.up or 0, s.down or 0),
+      rule = "7d " .. Markets.Pct(s.chg7) .. " · " .. format(L["%d up / %d down"], s.up or 0, s.down or 0)
+        .. (Markets.HoursShort(house, s.key) and (" · " .. Markets.HoursShort(house, s.key)) or ""), -- D-064
       gainText = format(L["%d items"], s.n or 0), button = L["Open"],
     }
   end
@@ -116,9 +118,137 @@ function Markets.StatusText(house, sectorKey)
   if sectorKey then
     local s = Sector(m, sectorKey)
     if s then
+      local hours = Markets.HoursText(house, sectorKey) -- D-064
       return format(L["%s · median 24h %s · 7d %s · %d up / %d down · prices %s old"], s.name or s.key,
-        Markets.Pct(s.chg24), Markets.Pct(s.chg7), s.up or 0, s.down or 0, age)
+        Markets.Pct(s.chg24), Markets.Pct(s.chg7), s.up or 0, s.down or 0, age) .. (hours and ("\n" .. hours) or "")
     end
   end
-  return format(L["Markets · 24h change (median of liquid items) · 7d · breadth · prices %s old"], age)
+  local txt = format(L["Markets · 24h change (median of liquid items) · 7d · breadth · prices %s old"], age)
+  local hd = Markets.HoursData(house)
+  if hd then -- D-064: what "post" on the rows means
+    local _, zone = Markets.HourRange(0, hd.window)
+    txt = txt .. "\n" .. format(L["post = the %d-hour sales peak (%s time) over %d days of sales"], hd.window or 3, zone, hd.days or 0)
+  end
+  return txt
+end
+
+----------------------------------------------------------------------------------------------------
+-- When to post (SPEC D-064): per-sector hour-of-day sales profiles from the pipeline (`ns.PLAN.postHoursByHouse`,
+-- wowf-ah-analysis post_hours.py). Hours are UTC in the data; shown in your local time when the client's `date` works.
+----------------------------------------------------------------------------------------------------
+Markets.NOISY = 0.5 -- split-half correlation below this: the window is mostly noise, say so
+
+function Markets.HoursData(house)
+  local p = ns.Plan.Get()
+  local h = p and type(p.postHoursByHouse) == "table" and p.postHoursByHouse[house]
+  if type(h) == "table" and type(h.sectors) == "table" then return h end
+  return nil
+end
+
+function Markets.Hours(house, key)
+  local h = Markets.HoursData(house)
+  local s = h and key and h.sectors[key]
+  if type(s) == "table" and type(s.best) == "number" and type(s.lift) == "number" then return s, h end
+  return nil
+end
+
+-- Minutes to add to UTC for local time (0-1439; half-hour zones included), or nil (no `date`, e.g. a stripped
+-- client): then hours are shown as UTC. Both clocks are read from one timestamp so a minute rollover can't skew them.
+function Markets.LocalOffset()
+  local date, time = _G.date, _G.time
+  if type(date) ~= "function" then return nil end
+  local ok, lt, ut = pcall(function()
+    local t = type(time) == "function" and time() or nil
+    if t then return date("*t", t), date("!*t", t) end
+    return date("*t"), date("!*t")
+  end)
+  if not (ok and type(lt) == "table" and type(ut) == "table" and type(lt.hour) == "number" and type(ut.hour) == "number") then
+    return nil
+  end
+  local lm, um = type(lt.min) == "number" and lt.min or 0, type(ut.min) == "number" and ut.min or 0
+  return ((lt.hour - ut.hour) * 60 + lm - um) % 1440
+end
+
+-- "21-00" (a window of `len` hours starting at UTC hour `start`, in local time when known; "21:30-00:30" in a
+-- half-hour zone) and the zone label.
+function Markets.HourRange(start, len)
+  local off = Markets.LocalOffset()
+  local a = (start * 60 + (off or 0)) % 1440
+  local b = (a + (len or 3) * 60) % 1440
+  local txt = a % 60 == 0 and format("%02d-%02d", a / 60, b / 60)
+    or format("%02d:%02d-%02d:%02d", floor(a / 60), a % 60, floor(b / 60), b % 60)
+  return txt, off and L["local"] or "UTC"
+end
+
+-- A window from too little or unstable evidence: no stability figure at all counts as noisy too.
+function Markets.Noisy(s) return type(s.stab) ~= "number" or s.stab < Markets.NOISY end
+
+-- Short form for a sector row: "post 21-00 (9d)" or "post 21-00 (9d, noisy)", or nil without data.
+function Markets.HoursShort(house, key)
+  local s, h = Markets.Hours(house, key)
+  if not s then return nil end
+  local days = s.days or h.days
+  local tail = type(days) == "number" and format(L["%dd"], days) or nil
+  if Markets.Noisy(s) then tail = tail and (tail .. ", " .. L["noisy"]) or L["noisy"] end
+  return L["post"] .. " " .. (Markets.HourRange(s.best, h.window)) .. (tail and (" (" .. tail .. ")") or "")
+end
+
+-- The profile's index at the current UTC hour (1.0 = an average hour), or nil.
+function Markets.NowIndex(s, now)
+  if type(s.prof) ~= "string" then return nil end
+  local hr = floor(((now or GetServerTime()) % 86400) / 3600)
+  local i = 0
+  for v in s.prof:gmatch("[^,]+") do
+    if i == hr then return (tonumber(v) or 0) / 100 end
+    i = i + 1
+  end
+  return nil
+end
+
+-- Long form: "sales peak HH-HH local (×lift), quiet HH-HH · now ×index · N days" (+ " · noisy"), or nil.
+function Markets.HoursText(house, key, now)
+  local s, h = Markets.Hours(house, key)
+  if not s then return nil end
+  local best, zone = Markets.HourRange(s.best, h.window)
+  local parts = { format(L["sales peak %s %s (×%.1f)"], best, zone, s.lift) }
+  if type(s.low) == "number" then parts[1] = parts[1] .. format(L[", quiet %s"], (Markets.HourRange(s.low, h.window))) end
+  local idx = Markets.NowIndex(s, now)
+  if idx then parts[#parts + 1] = format(L["now ×%.1f"], idx) end
+  parts[#parts + 1] = format(L["%d days"], s.days or h.days or 0)
+  if Markets.Noisy(s) then parts[#parts + 1] = L["noisy"] end
+  return concat(parts, " · ")
+end
+
+-- The post-hours group an item belongs to: a sector whose class and subclass match, else a class-only group (recipes,
+-- gear), else "all". Item class from C_Item.GetItemInfoInstant (returns 6, 7: classID, subClassID).
+function Markets.SectorFor(house, itemID)
+  local h = Markets.HoursData(house)
+  if not h then return nil end
+  local ok, _, _, _, _, _, cls, sub = pcall(C_Item.GetItemInfoInstant, itemID)
+  if not ok or (issecretvalue and (issecretvalue(cls) or issecretvalue(sub))) then cls, sub = nil, nil end
+  local function has(list, v)
+    if type(list) ~= "table" then return false end
+    for _, x in ipairs(list) do if x == v then return true end end
+    return false
+  end
+  local classOnly
+  if type(cls) == "number" then
+    for key, s in pairs(h.sectors) do
+      if type(s) == "table" and has(s.cls, cls) then
+        if s.subs == nil then classOnly = classOnly or key
+        elseif has(s.subs, sub) then return key end
+      end
+    end
+  end
+  if classOnly then return classOnly end
+  return h.sectors.all and "all" or nil
+end
+
+-- One line for the post box: "When to post (Herbs): sales peak ... ", or nil.
+function Markets.PostHint(house, itemID, now)
+  local key = Markets.SectorFor(house, itemID)
+  local txt = key and Markets.HoursText(house, key, now)
+  if not txt then return nil end
+  local s = Markets.Hours(house, key)
+  return format(L["When to post (%s): %s"], s.name or key, txt)
 end

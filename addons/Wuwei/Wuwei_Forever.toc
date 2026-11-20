@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Wuwei
-## Notes: Surfaces the right AH action at the right moment from your market pipeline (buy, sell, shuttle, hold, steals)
+## Notes: Surfaces the right AH action at the right moment from your market pipeline (buy, sell, shuttle, hold, steals, vendor flips)
 ## Author: oannes23
-## Version: 0.7.1
+## Version: 0.8.0
 ## IconTexture: Interface\Icons\INV_Misc_QuestionMark
 ## SavedVariables: WuweiDB
 ## AddonCompartmentFunc: Wuwei_OnCompartmentClick
@@ -21,6 +21,8 @@ Mail.lua
 Post.lua
 Tooltip.lua
 Markets.lua
+Shop.lua
+Vendor.lua
 Panel.lua
 Steals.lua
 Keys.lua

@@ -34,7 +34,7 @@ local function Split(s, sep)
 end
 
 local cache, cacheOf = {}, nil
--- { sell, keep = {[house]=c}, de = {[house]=c}, recipes = { {prof, req, out, perInput, vendorRoute, v = {[h]=},
+-- { sell, keep = {[house]=c}, de = {[house]=c}, nodis, recipes = { {prof, req, out, perInput, vendorRoute, v = {[h]=},
 --   t = {[h]= "v"|"a"|"d"|"c"}, via = item the output is crafted into (t "c"), pattern} } }
 function Exits.Decode(id)
   local U = ns.USES
@@ -46,7 +46,7 @@ function Exits.Decode(id)
   if type(s) == "string" then
     local p = Split(s, "|")
     local hs = U.houses
-    out = { sell = tonumber(p[1]) or 0, keep = {}, de = {}, recipes = {} }
+    out = { sell = tonumber(p[1]) or 0, keep = {}, de = {}, recipes = {}, nodis = p[5] == "x" } -- 5th field: D-063
     local keep, de = Split(p[2] or "", ","), Split(p[3] or "", ",")
     for i, h in ipairs(hs) do out.keep[h], out.de[h] = tonumber(keep[i] or ""), tonumber(de[i] or "") end
     if p[4] and p[4] ~= "" then
@@ -200,4 +200,73 @@ function Exits.ProfName(line)
   end
   local U = ns.USES
   return U and U.profs and U.profs[line] or tostring(line)
+end
+
+----------------------------------------------------------------------------------------------------
+-- Best exit (SPEC D-063): one tooltip line comparing the item's exits across both houses, per unit:
+--   Best   sell at Blackwater ~4g 10s · DE ~1g 2s (no Enchanting) · vendor 35s
+-- AH = net of the house cut, less one 24 h deposit (the cost of one listing that expires; refunded on a sale), at the
+-- house where that is highest: Data/Uses.lua's `keep` (sales, or a deep listing) when the item has a uses entry, else
+-- the same rule over Data/Prices.lua. DE = the best house's disenchant value (Uses; the pipeline already drops items
+-- flagged no-disenchant, and the line says "no DE" for gear that looks disenchantable but isn't). Vendor = ItemSparse
+-- sell price (Uses), else the tooltip's sell price line. Shown only when there is an AH or DE exit to compare.
+----------------------------------------------------------------------------------------------------
+Exits.ENCHANTING = 333
+Exits.MIN_SALES, Exits.THIN_UNITS = 3, 10 -- transform.market: sales behind `sells`, else a listing this deep
+
+-- AH net of cut per unit at house h from the price table (transform.market's rule), or nil.
+local function PricesNet(id, h)
+  local dec = ns.Prices and ns.Prices.Decode(id)
+  local d = dec and dec[h]
+  if not d then return nil end
+  local cut = ns.Post.Cut(h)
+  if d.sells and (d.n or 0) >= Exits.MIN_SALES then return d.sells * (1 - cut) end
+  if d.floor and (d.units or 0) >= Exits.THIN_UNITS then return math.min(d.floor, d.median or d.floor) * (1 - cut) end
+  return nil
+end
+
+-- Pure given the data. opts = { houses = {114, 117}, vendorUnit = copper or nil, ranks = Exits.Ranks() }.
+-- Returns { exits = { {kind = "ah"|"de"|"vendor", v, house?} sorted best first }, nodis, enchanter } or nil.
+function Exits.Best(id, opts)
+  local d = ns.USES and Exits.Decode(id)
+  local houses = opts.houses or (ns.USES and ns.USES.houses) or { 114, 117 }
+  local sell = d and d.sell or opts.vendorUnit
+  local exits, ah, de = {}, nil, nil
+  for _, h in ipairs(houses) do
+    local net = d and d.keep[h]
+    if net == nil and not d then net = PricesNet(id, h) end
+    if net then
+      local v = net - (sell or 0) * ns.Post.DepositRate(h) * 24 -- one expired 24 h listing, per unit (no 1s minimum)
+      if not ah or v > ah.v then ah = { kind = "ah", v = v, house = h } end
+    end
+    local x = d and d.de[h]
+    if x and (not de or x > de.v) then de = { kind = "de", v = x, house = h } end
+  end
+  if not ah and not de then return nil end
+  if ah then exits[#exits + 1] = ah end
+  if de then exits[#exits + 1] = de end
+  if sell and sell > 0 then exits[#exits + 1] = { kind = "vendor", v = sell } end
+  table.sort(exits, function(a, b) return a.v > b.v end)
+  return { exits = exits, nodis = d and d.nodis or false, enchanter = (opts.ranks or {})[Exits.ENCHANTING] ~= nil }
+end
+
+-- { left, right } for the tooltip, or nil.
+function Exits.BestRow(id, opts)
+  local b = Exits.Best(id, opts)
+  if not b then return nil end
+  local Money, parts = ns.Prices.Money, {}
+  for i, e in ipairs(b.exits) do
+    local t
+    if e.kind == "ah" then
+      t = e.v > 0 and format(L["sell at %s ~%s"], ns.Plan.HouseName(e.house), Money(e.v))
+        or format(L["sell at %s: deposit eats it"], ns.Plan.HouseName(e.house))
+    elseif e.kind == "de" then
+      t = format(L["DE ~%s"], Money(e.v)) .. (b.enchanter and "" or C(GREY, L[" (no Enchanting)"]))
+    else
+      t = format(L["vendor %s"], Money(e.v))
+    end
+    parts[#parts + 1] = i == 1 and C(GREEN, t) or t
+  end
+  if b.nodis then parts[#parts + 1] = C(GREY, L["no DE (can't be disenchanted)"]) end
+  return { C(YELLOW, L["Best"]), concat(parts, C(GREY, " · ")) }
 end

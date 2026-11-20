@@ -32,14 +32,19 @@ end
 function Tooltip.PriceRows(id, data)
   local Prices = ns.Prices
   local mode = Prices.Mode()
-  if mode == "off" then return nil end
+  local stock = ns.Vendor and ns.Vendor.TooltipLine(id) -- a limited-stock vendor flip seen earlier (D-061)
+  if mode == "off" then return stock and { { stock } } or nil end -- prices off: the vendor memory still shows
   local count, vendorUnit = Prices.Context(data)
   local house, _, confident = ns.House.Detect()
   local rows = Prices.Get() and Prices.Lines(id, { mode = mode, house = house, confident = confident, count = count,
     vendorUnit = vendorUnit, now = GetServerTime() }) or {}
+  local ranks = ns.Exits and ns.Exits.Ranks() or {}
+  local best = ns.Exits and (ns.USES or Prices.Get()) and ns.Exits.BestRow(id, { vendorUnit = vendorUnit, ranks = ranks }) -- D-063
+  if best then rows[#rows + 1] = best end
   local uses = ns.Exits and ns.USES and ns.Exits.Lines(id, { mode = mode, house = house, count = count,
-    ranks = ns.Exits.Ranks(), known = ns.Exits.Known, profName = ns.Exits.ProfName })
+    ranks = ranks, known = ns.Exits.Known, profName = ns.Exits.ProfName })
   for _, r in ipairs(uses or {}) do rows[#rows + 1] = r end
+  if stock then rows[#rows + 1] = { stock } end
   return #rows > 0 and rows or nil
 end
 

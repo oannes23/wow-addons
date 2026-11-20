@@ -209,7 +209,7 @@ function ContainerFrameCombinedBags:EnumerateValidItems() return ipairs(self.but
 ContainerFrameContainer = { ContainerFrames = {} }
 """
 
-# Synthetic exits in the Data/Values.lua contract ("v,f,k|a,c,d|a,c,d", houses 114, 117).
+# Synthetic exits in the Data/Values.lua contract ("v,f,k|a,c,d,s|a,c,d,s", houses 114, 117).
 VALUES = r"""
 local _, ns = ...
 ns.VALUES = { generated = "g", build = "1.60.1.1", houses = { 114, 117 },
@@ -233,6 +233,8 @@ ns.VALUES = { generated = "g", build = "1.60.1.1", houses = { 114, 117 },
     [701] = "|30,3",                -- no vendor price and an AH exit under the minimum gain
     [802] = "40",                   -- a potion you can't use
     [7000] = "500|2000,5",          -- a bag
+    [1001] = "400|280,50,,1000|,1,,1500", -- sells, but the deposits it loses at 25 % sell-through leave less than vendor
+    [1002] = "1000|,5,,1300",       -- sells for a little more than vendor: the AH needs 75 % sell-through, past BE_MAX
   },
 }
 """
@@ -325,7 +327,8 @@ def test_post_deposit_minimum():
     assert t == 1200
     assert ns.Value.PostSurcharge(10, 117, 4) == 0 and abs(ns.Value.PostSurcharge(10, 117, 1) - 70 * k) < 1e-6
     v = ns.Inventory.Verdict(601, T(rt, {"n": 1, "b": 0}), T(rt, {}))
-    assert v.kind == "vendor" and ns.Inventory.Tag(v) == ("V", "ffa0a0a0")  # no AH tag for one cheap unit
+    # no AH tag for one cheap unit; at 41 % sell-through the minimum would cost only 97c x 1.44 (D-010): V*
+    assert v.kind == "vendor" and ns.Inventory.Tag(v) == ("V*", "ffa0a0a0") and v.be == 0.41, v.be
     ns.VALUES.post = None  # an older data file: the game's rules and the placeholder 0.5
     assert ns.Value.PostSurcharge(0, 114, 1) == 100
 
@@ -378,6 +381,44 @@ def test_verdicts():
     tag = lambda v: ns.Inventory.Tag(v)  # noqa: E731
     assert tag(V(100)) == ("BW", "ffff8040") and tag(V(600, n=10))[0] == "AH" and tag(d)[0] == "DE"
     assert tag(V(400))[0] == "V" and tag(V(100, quest=True))[0] == "K"
+
+
+def test_sell_through_break_even():
+    """D-010: per-house sell-through from the data file; the AH exit re-derived from s at a what-if sell-through; a
+    non-AH verdict carries the lowest sell-through at which the AH would win (tag V*). Synthetic numbers: vendor 400,
+    Horde sale net 1000, a 24 h unit deposit of 240 at Horde and 1200 at Blackwater."""
+    rt, ns, g = boot()
+    ns.VALUES.post.sellThrough = T(rt, {114: 0.25, 117: 0.5})
+    Vl = ns.Value
+    assert Vl.SellThrough(114) == 0.25 and Vl.SellThrough(117) == 0.5
+    x = Vl.Decode(1001).h
+    assert x[114].a == 280 and x[114].s == 1000 and x[117].a is None and x[117].c == 1 and x[117].s == 1500
+    assert Vl.Decode(100).h[114].s == 500  # s omitted in the file: it equals a
+    it = Vl.Facts(1001)
+    assert Vl.AhAt(it, 114, 0.5) == 1000 - 240 and Vl.AhAt(it, 114, 0.1) is None  # 1000 - 240 x 9 < 1
+    assert Vl.AhAt(it, 117, 0.5) == 1500 - 1200
+    t, e = exit_(rt, ns, 1001)
+    assert t == 400 and e.kind == "vendor"  # the file's a (280) is below vendor
+    t, e = exit_(rt, ns, 1001, 1, p=T(rt, {114: 0.5}))
+    assert t == 760 and e.kind == "ah" and e.house == 114
+    V = lambda id_, **r: ns.Inventory.Verdict(id_, T(rt, {"n": 1, "b": 0, **r}), T(rt, {}))  # noqa: E731
+    v = V(1001)
+    # AH wins when 1000 - 240 (1 - p) / p - 400 >= 50: p >= 240 / 790 = 30.4 % -> 31 %. Blackwater: 1500 - 1200 (1 - p) / p
+    # - 400 >= 50 needs 45.3 % -> 46 %, so Horde is the nearer house even though Blackwater's own rate is higher.
+    assert v.kind == "vendor" and v.be == 0.31 and v.beHouse == 114 and v.beNow == 0.25
+    assert ns.Inventory.Tag(v) == ("V*", "ffa0a0a0")
+    row = strip(ns.Panel.BagRow(1001, T(rt, {"n": 1, "b": 0}), v))
+    assert "vendor 4s" in row and "AH at Horde if 31%+ sell (now 25%)" in row, row
+    # 1300 - 600 (1 - p) / p - 1000 >= 100 needs p >= 75 %: above BE_MAX (60 %), so no star
+    assert V(1002).be is None and ns.Inventory.Tag(V(1002)) == ("V", "ffa0a0a0")
+    assert V(1001, b=1).be is None  # soulbound: never an AH exit, so no break-even
+    m = V(1001, n=2, b=1)
+    assert m.be is not None and m.bound.be is None
+    assert V(100).be is None and V(1001, quest=True).be is None  # already AH; kept for a reason
+    ns.VALUES.post.sellThrough = 0.25  # an older data file: one number for every house
+    assert Vl.SellThrough(117) == 0.25
+    ns.VALUES.post.sellThrough = T(rt, {114: 0.5})
+    assert Vl.SellThrough(117) == Vl.POST.sellThrough  # a house the file doesn't list: the placeholder
 
 
 def test_net_worth_parts_share_one_cap():
@@ -858,7 +899,7 @@ def test_generated_values_smoke():
 
 TESTS = [test_value_exits_and_caps, test_post_deposit_minimum, test_value_disenchant_gate_and_binding, test_verdicts,
          test_net_worth_parts_share_one_cap, test_all_characters_valued_together, test_upgrades,
-         test_bag_scan_tags_and_panel, test_one_scan_per_burst, test_snapshots_bank_mail_auctions,
+         test_bag_scan_tags_and_panel, test_sell_through_break_even, test_one_scan_per_burst, test_snapshots_bank_mail_auctions,
          test_earnings_and_transfer_gate, test_reward_picker, test_secret_guards, test_enchanting_skill_and_context,
          test_static_no_actions_and_secret_order, test_without_price_data]
 
@@ -891,7 +932,14 @@ MUTANTS = [
      "if Gear then Gear.CanUse(id) end\n  if Gear and equipLoc and Gear.SLOTS[equipLoc] then"),
     ("equipped bags not carried", "Inventory.lua", "if inv and inv > 19 then", "if false then"),
     ("grand total per character skill", "Inventory.lua", "{ deSkill = best, houses = ctx.houses }", "{ houses = ctx.houses }"),
-    ("post minimum ignored", "Value.lua", "local got = take * s.a - Value.PostSurcharge(it.v, s.h, take)", "local got = take * s.a"),
+    ("post minimum ignored", "Value.lua", "local got = take * s.a - Value.PostSurcharge(it.v, s.h, take, s.p)", "local got = take * s.a"),
+    ("what-if sell-through ignored", "Value.lua", "local a = x and (pw and Value.AhAt(it, h, pw) or (not pw and x.a))",
+     "local a = x and x.a"),
+    ("sell-through not per house", "Value.lua", 'if type(st) == "table" then st = st[house] end', 'if type(st) == "table" then st = nil end'),
+    ("break-even at another house's rate", "Inventory.lua", "local now = Value.SellThrough(h)", "local now = Value.SellThrough(117)"),
+    ("break-even on bound units", "Inventory.lua", 'if v.kind ~= "ah" and not bound and not ctx.p then', 'if v.kind ~= "ah" and not ctx.p then'),
+    ("break-even past the cap", "Inventory.lua", "now < Value.BE_MAX and Wins(Value.BE_MAX)", "now < 0.95 and Wins(0.95)"),
+    ("no star", "Inventory.lua", '  if v.be then return t[1] .. "*", t[2] end', ""),
     ("probe split", "House.lua", "if dep / (vendor * House.PROBE_QTY) >= House.PROBE_SPLIT then", "if false then"),
     ("unusable upgrades", "Gear.lua", "cand.usable ~= true or ", ""),
     ("armor type rule", "Gear.lua", "and (cand.subclassID or 0) < (low.subclassID or 0) then", "and false then"),

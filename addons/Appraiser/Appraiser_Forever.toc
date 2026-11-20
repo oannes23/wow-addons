@@ -2,7 +2,7 @@
 ## Title: Appraiser
 ## Notes: Values everything you carry at its best exit: quest reward picks, bag triage labels, net worth and gold per hour
 ## Author: oannes23
-## Version: 0.1.0
+## Version: 0.2.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## SavedVariables: AppraiserDB
 ## AddonCompartmentFunc: Appraiser_OnCompartmentClick

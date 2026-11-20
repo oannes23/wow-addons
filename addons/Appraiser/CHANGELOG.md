@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 (2026-11-20)
+- **How close is the AH?** A tag with a `*` (`V*`, `DE*`, `K*`) means the auction house would beat that choice if a bit more of your listings sold. The Bags row says where and how much, e.g. "AH at Blackwater if 40%+ sell (now 37%)". Shown only when it would take 60 % or less.
+- AH values now use each auction house's own sell-through, worked out from your own sold and expired auction mail, instead of one fixed guess for both. Cheap patterns and trade goods that sell for more than the vendor pays are no longer sent to the vendor just because of that guess.
+
 ## 0.1.0 (2026-11-20)
 First release.
 - **Quest rewards:** when a quest lets you choose, each choice shows what it's worth and where (AH and which house, disenchant, or vendor). The most valuable one is marked **BEST**; one that beats the item level you wear in that slot is marked **UP**. Appraiser never picks for you. One chat line sums it up (`/appraiser quest off` to silence it). While some rewards are still loading you see their values first, and BEST once all of them are in. The labels go away as soon as you leave the reward page.

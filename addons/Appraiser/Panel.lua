@@ -80,6 +80,10 @@ function Panel.BagRow(id, r, v)
   if v and v.deNote and v.kind ~= "de" then
     d = d .. C(GREY, " · " .. format(L["DE value %s (enchanter)"], Money(v.deNote * (v.n or r.n))))
   end
+  if v and v.be then -- D-010: how close the AH is
+    d = d .. C(GREY, " · " .. format(L["AH at %s if %d%%+ sell (now %d%%)"], L[Value.HOUSE[v.beHouse] or "?"],
+                                     floor(v.be * 100 + 0.5), floor((v.beNow or 0) * 100 + 0.5)))
+  end
   return head .. "  " .. d
 end
 

@@ -2,7 +2,7 @@
 -- (D-006). Verdict, Tag and ValueParts are pure; the Scan*/Read* functions read the client.
 local _, ns = ...
 
-local type, pairs, ipairs, max, min, sort, pcall = type, pairs, ipairs, math.max, math.min, table.sort, pcall
+local type, pairs, ipairs, max, min, sort, pcall, ceil = type, pairs, ipairs, math.max, math.min, table.sort, pcall, math.ceil
 local Value = ns.Value
 local Num, Str, Bool = Value.Num, Value.Str, Value.Bool
 
@@ -21,9 +21,12 @@ local CONSUMABLE, PROJECTILE = 0, 6 -- Enum.ItemClass
 -- ---------------------------------------------------------------------------------------------------------------
 -- Pure
 
--- One exit verdict for n units, all bound or all unbound.
+local BreakEven
+
+-- One exit verdict for n units, all bound or all unbound. ctx.p: what-if sell-through per house (Value.Exit).
 local function Judge(id, n, bound, r, ctx)
-  local total, e = Value.Exit(id, n, { deSkill = ctx.deSkill, bound = bound, houses = ctx.houses, noVendor = r.noVendor })
+  local total, e = Value.Exit(id, n, { deSkill = ctx.deSkill, bound = bound, houses = ctx.houses, noVendor = r.noVendor,
+                                       p = ctx.p })
   local v = { value = total, deNote = e.deNote, deHouse = e.deHouse, ahUnits = 0, n = n }
   if total <= 0 then
     v.kind, v.why = "keep", "novalue"
@@ -41,7 +44,35 @@ local function Judge(id, n, bound, r, ctx)
     if e.kind == "ah" then v.ahUnits = e.ahUnits end
   end
   if v.kind == "de" then v.deNote = nil end
+  if v.kind ~= "ah" and not bound and not ctx.p then v.be, v.beHouse, v.beNow = BreakEven(id, n, r, ctx) end
   return v
+end
+
+-- The lowest sell-through at which the AH would win for these n unbound units (D-010): per house, bisect the what-if
+-- sell-through between the house's own and Value.BE_MAX (the verdict only gets better as it rises). Returns
+-- p (rounded up to a whole percent), house, the house's current sell-through; nil when no house gets there.
+BreakEven = function(id, n, r, ctx)
+  local it = Value.Facts(id)
+  if not (it and it.h) then return nil end
+  local best, bestH, bestNow
+  for _, h in ipairs(ctx.houses or (ns.VALUES and ns.VALUES.houses) or Value.HOUSES) do
+    local x = it.h[h]
+    local now = Value.SellThrough(h)
+    local function Wins(p)
+      local w = Judge(id, n, false, r, { deSkill = ctx.deSkill, houses = ctx.houses, p = { [h] = p } })
+      return w.kind == "ah" and w.house == h
+    end
+    if x and x.s and now < Value.BE_MAX and Wins(Value.BE_MAX) then
+      local lo, hi = now, Value.BE_MAX
+      for _ = 1, 12 do
+        local mid = (lo + hi) / 2
+        if Wins(mid) then hi = mid else lo = mid end
+      end
+      local p = ceil(hi * 100 - 1e-6) / 100
+      if not best or p < best then best, bestH, bestNow = p, h, now end
+    end
+  end
+  return best, bestH, bestNow
 end
 
 -- The verdict for `r` = { n, b (bound units), quest, consumable, upgrade, empty, noVendor } of item `id`.
@@ -83,6 +114,7 @@ function Inventory.Tag(v)
   if key == "ah" and v.house == 117 then key = "bw" end
   local t = Inventory.TAGS[key]
   if not t then return nil end
+  if v.be then return t[1] .. "*", t[2] end -- the AH would win at a reachable sell-through (D-010)
   return t[1], t[2]
 end
 

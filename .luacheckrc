@@ -9,6 +9,7 @@ exclude_files = {
   "addons/*/Data/Plan.lua",   -- generated, gitignored
   "addons/*/Data/Pairs.lua",  -- generated, gitignored
   "addons/*/Data/Ladder.lua", -- generated, gitignored
+  "addons/*/Data/Values.lua", -- generated, gitignored (Appraiser)
 }
 
 read_globals = {
@@ -64,8 +65,16 @@ read_globals = {
   "UnitFactionGroup",
 }
 
+files["addons/Appraiser/"] = {
+  globals = { "AppraiserDB", "Appraiser_OnCompartmentClick", "SLASH_APPRAISER1" },
+  read_globals = { "C_Bank", "C_PlayerInfo", "ContainerFrameCombinedBags", "ContainerFrameContainer", "date",
+                   "GetInboxItem", "GetInventoryItemID", "GetMoney", "GetNumQuestChoices", "GetQuestID", "GetQuestItemInfo",
+                   "GetQuestItemInfoLootType", "GetQuestItemLink", "GetRealmName", "QUEST_TEMPLATE_REWARD",
+                   "QuestFrameRewardPanel", "QuestInfo_Display", "QuestInfoFrame", "UnitClass", "UnitLevel", "UnitName" },
+}
 files["addons/Athanor/"] = {
   globals = { "AthanorDB", "Athanor_OnCompartmentClick", "SLASH_ATHANOR1" },
+  read_globals = { "UnitName", "GetNormalizedRealmName" },
 }
 files["addons/ItemDataExport/"] = {
   globals = { "ItemDataExportDB", "ItemDataExport_OnCompartmentClick", "SLASH_ITEMDATAEXPORT1" },

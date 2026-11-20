@@ -25,3 +25,7 @@ addons/StraightHook/Data/Prices.lua
 
 # Athanor ladder (recipes + AH depth), same source (wowf-analysis export-addon, Athanor SPEC)
 addons/Athanor/Data/Ladder.lua
+
+# Appraiser exit values, same source (wowf-analysis export-addon, appraise.py; Appraiser SPEC data contract)
+addons/Appraiser/Data/Values.lua
+addons/Appraiser/Data/Values.lua.tmp

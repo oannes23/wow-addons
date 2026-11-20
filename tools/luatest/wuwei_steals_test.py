@@ -765,7 +765,12 @@ def test_auto_depth_after_scan():
     run(g, ns)
     o = out(g, before)
     assert items_searched(g) == [8485, 13518], items_searched(g)          # 42 % of fair before 44 %
-    assert qs(g)[-2:] == ["item", "item"] and qs(g)[0] == "keys"           # after the keys pass, never before it
+    assert qs(g)[-3:] == ["item", "item", "keys"] and qs(g)[0] == "keys"   # after the keys pass, never before it
+    # D-066: the scan ends on a browse reply again: the last keys query once more, so Blizzard's list isn't left waiting
+    aqs = list(g.aq.values())
+    last_keys = [q for q in aqs[:-1] if q.kind == "keys"][-1]
+    assert [k.itemID for k in aqs[-1].sentKeys.values()] == [k.itemID for k in last_keys.sentKeys.values()]
+    assert ns.Steals.state.timeouts == 0                                  # its reply ended the scan, not the timeout
     assert found_ids(ns) == [8485] and rows_ui(ns)[0][0] == "STEAL"
     assert "STEAL confirmed, 1 near 5g" in o and "falling floor, not a steal" not in o, o
     assert "depth checks 2: 1 falling floors removed, 1 steals confirmed" in o, o
@@ -774,12 +779,43 @@ def test_auto_depth_after_scan():
         if q.kind == "item":
             assert q.sorts[1].sortOrder == 0 and q.sorts[1].reverseSort is False
     assert ns.Steals.state.depthSent == 2 and ns.Steals.state.sent == len(g.aq)
+
     no_forbidden(g)
     # the next scan forgets nothing it should: the floor stays gone, the steal stays confirmed, no repeat searches
     n = len(g.aq)
     S.Scan(); run(g, ns)
     assert items_searched(g)[2:] == [] and found_ids(ns) == [8485], items_searched(g)
     assert len(g.aq) == n + 1
+    # D-066: the first depth check waits until browse replies have been quiet for SETTLE seconds
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and S.state.phase != "depth":
+        g.now += 0.6; S.Tick()
+    g.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")                        # a late part of the last reply
+    t0 = g.now
+    while not items_searched(g):
+        g.now += 0.1; S.Tick()
+    assert g.now - t0 >= S.SETTLE - 1e-9 and g.now - t0 < S.SETTLE + 0.2, g.now - t0
+    run(g, ns)
+    # rows settled before the first depth check (here: both repriced above their alerts during the settle wait):
+    # nothing searched, so no restore query either
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    S.Scan()
+    while S.state.active and S.state.phase != "depth":
+        g.now += 0.6; S.Tick()
+    n = len(g.aq)
+    live(rt, g, i13518=[(300000, 0, 5)], i8485=[(90000, 0, 4)])
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 13518 }, minPrice = 300000, totalQuantity = 5 },"
+                      " { itemKey = { itemID = 8485 }, minPrice = 90000, totalQuantity = 4 } }"))
+    run(g, ns)
+    assert len(g.aq) == n and found_ids(ns) == [] and S.state.result == "done"
+    # no depth check sent: no restore either (the list was left by a browse reply)
+    rt, ns, g = depth_setup()
+    g.WuweiDB.stealsDepth = False
+    ns.Steals.Scan(); run(g, ns)
+    assert qs(g).count("keys") == 1
 
     # commodities are skipped (their search answers as commodity results the depth check can't read)
     rt, ns, g = depth_setup()
@@ -844,13 +880,14 @@ def test_auto_depth_after_scan():
     S.Harvest(rt.eval("{ { itemKey = { itemID = 13518, itemLevel = 7 }, minPrice = 190000, totalQuantity = 6 } }"))
     assert S.found[13518].check and S.found[13518].price == 190000
     run(g, ns)
-    assert items_searched(g) == [8485, 13518] and list(g.aq.values())[-1].ilvl == 7       # the key the new listing came with
+    assert items_searched(g) == [8485, 13518] and [q for q in g.aq.values() if q.kind == "item"][-1].ilvl == 7  # its new key
     rt, ns, g = depth_setup(itemSearch="never")
     S = ns.Steals
     S.Scan()
     while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
         g.now += 0.6; S.Tick()
-    S.Harvest(rt.eval("{ { itemKey = { itemID = 13518 }, minPrice = 300000, totalQuantity = 5 } }"))  # above its alert
+    live(rt, g, i13518=[(300000, 0, 5)], i8485=[(50000, 0, 4)])           # repriced above its alert...
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 13518 }, minPrice = 300000, totalQuantity = 5 } }"))  # ...and seen so
     run(g, ns)
     assert items_searched(g) == [8485] and found_ids(ns) == [8485]
 

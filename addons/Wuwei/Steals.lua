@@ -29,6 +29,7 @@ Steals.MAX_ROWS = 5 -- STEAL rows in the panel (D-038)
 Steals.SOUND_GAP = 10 -- s between alert sounds
 Steals.SOUND_FALLBACK = 3175 -- SOUNDKIT.MAP_PING (Blizzard_SharedXML/Mainline/SoundKitConstants.lua)
 Steals.MAX_DEPTH = 15 -- automatic depth checks (item searches) per scan, on top of MAX_PER_SCAN (D-065)
+Steals.SETTLE = 1.5 -- s without a browse event before the first depth check (D-066)
 
 local GEAR = { [2] = true, [4] = true } -- Enum.ItemClass.Weapon, Enum.ItemClass.Armor (tools/wowapi.py)
 -- Enum.AuctionHouseFilter quality values Blizzard turns on by default (Mainline AUCTION_HOUSE_DEFAULT_FILTERS).
@@ -422,7 +423,7 @@ function Steals.Stop(reason)
   S.foundCount = n
   if reason == "done" or reason == "budget" then
     local tail = ""
-    if reason == "budget" and S.phase == "depth" then
+    if reason == "budget" and (S.depthSent or 0) > 0 then
       tail = L[" (depth checks stopped at the search budget; Search the remaining CHECK rows)"]
     elseif reason == "budget" then
       tail = L[" (partial: search budget; Scan again in a minute to continue)"]
@@ -499,6 +500,9 @@ local function DepthTick(now)
     S.timeouts = (S.timeouts or 0) + 1
   end
   if now - (S.lastSend or -huge) < Steals.GAP then return end
+  if S.phase == "restore" then return Steals.Stop(S.restoreReason or "done") end -- its reply came, or it timed out
+  -- The last browse reply may still be arriving: an item search sent now would cut it off (D-066).
+  if S.di == 0 and now - (S.lastBrowseAt or -huge) < Steals.SETTLE then return end
   local AH = C_AuctionHouse
   if AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady() then
     S.waitSince = S.waitSince or now
@@ -513,9 +517,9 @@ local function DepthTick(now)
     f = job and found[job.id]
   until not job or (f and f.check and type(f.key) == "table")
   S.job = job
-  if not job then return Steals.Stop("done") end
+  if not job then return Steals.Restore(now) end
   if S.depthSent >= Steals.MAX_DEPTH or Free() < Steals.RESERVE or not ns.Throttle.Take() then
-    return Steals.Stop("budget")
+    return Steals.Restore(now, "budget")
   end
   S.sent, S.depthSent = S.sent + 1, S.depthSent + 1
   S.lastSend, S.sentAt, S.awaiting = now, now, true -- in flight BEFORE the call: replies are synchronous
@@ -526,6 +530,22 @@ local function DepthTick(now)
     S.lastError = tostring(err)
   end
   Refresh()
+end
+
+-- After item searches, Blizzard's browse list can be left saying "Searching" with nothing coming (owner report
+-- 2026-11-20): an item search either clears the client's browse results or cut off a reply still arriving. The scan
+-- ends as it did before D-065, on a browse reply: the last keys query once more, if a token is free (D-066).
+function Steals.Restore(now, reason)
+  if S.depthSent == 0 or not S.lastKeys or not ns.Throttle.Take() then return Steals.Stop(reason or "done") end
+  S.phase, S.restoreReason = "restore", reason
+  S.job = { kind = "restore", keys = S.lastKeys }
+  S.sent, S.lastSend, S.sentAt, S.awaiting = S.sent + 1, now, now, true
+  local ok, err = pcall(C_AuctionHouse.SearchForItemKeys, S.lastKeys, Sorts())
+  if not ok then
+    S.awaiting = nil
+    S.errors = (S.errors or 0) + 1
+    S.lastError = tostring(err)
+  end
 end
 
 -- The jobs are done: depth-check the CHECK rows (D-065), else the scan ends.
@@ -551,7 +571,7 @@ function Steals.Tick()
   if not S.active then return end
   if not AHOpen() or not Steals.On() then return Steals.Stop("closed") end
   local now = GetTime()
-  if S.phase == "depth" then return DepthTick(now) end
+  if S.phase then return DepthTick(now) end -- depth checks, then the browse restore (D-065, D-066)
   local job = S.job
   if S.awaiting then
     if now - S.sentAt < Steals.TIMEOUT then return end
@@ -606,6 +626,7 @@ function Steals.Tick()
     ok, err = pcall(AH.RequestMoreBrowseResults)
   else
     job.seen, job.pages, job.answered, job.full = {}, 0, false, false
+    if job.kind == "keys" then S.lastKeys = job.keys end -- re-sent after the depth checks (D-066)
     ok, err = pcall(Send, job)
   end
   if not ok then
@@ -668,6 +689,7 @@ function Steals.Scan()
   S.queue, S.qi, S.sent, S.job, S.awaiting = q, 0, 0, nil, nil
   S.timeouts, S.errors, S.namesMissing, S.result, S.lastSend, S.waitSince = 0, 0, 0, nil, nil, nil
   S.phase, S.depth, S.di, S.depthSent, S.floors, S.confirmed = nil, nil, 0, 0, 0, 0
+  S.lastKeys, S.restoreReason = nil, nil
   S.active, S.startedAt = true, GetTime()
   if ns.Panel and ns.Panel.SetMode then ns.Panel.SetMode("steals", true) end
   if ticker then ticker:SetScript("OnUpdate", function() Steals.Tick() end) end
@@ -687,8 +709,8 @@ end
 
 function Steals.StatusText()
   if not Steals.On() then return "" end
-  if S.active and S.phase == "depth" then
-    return format(L["Steals: checking depth %d/%d..."], math.max(S.di, 1), #S.depth)
+  if S.active and S.phase then
+    return format(L["Steals: checking depth %d/%d..."], math.min(math.max(S.di, 1), #S.depth), #S.depth)
   end
   if S.active then return format(L["Steals: scanning %d/%d..."], math.max(S.qi, 1), #S.queue) end
   local n = 0
@@ -910,10 +932,12 @@ function H.AUCTION_HOUSE_CLOSED()
   Clear()
 end
 function H.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+  S.lastBrowseAt = GetTime()
   if Steals.On() then Steals.Harvest(C_AuctionHouse.GetBrowseResults()) end
   Answered(false)
 end
 function H.AUCTION_HOUSE_BROWSE_RESULTS_ADDED(added)
+  S.lastBrowseAt = GetTime()
   if Steals.On() then Steals.Harvest(added) end
   Answered(false)
 end

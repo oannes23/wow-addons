@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.1
+- Fixed: after a steal scan with depth checks, the auction house list could stay on "Searching" with nothing happening (SPEC D-066). The scan now waits a moment for the last results before its depth checks, and ends by repeating its last list search once, so Blizzard's list fills as it did before.
+
 ## 0.9.0
 - **Steal scans check their own CHECK rows** (SPEC D-065). After the scan, Wuwei runs the depth check (the Search you used to click) on every CHECK row itself, best discount first. Falling floors vanish quietly; a real steal turns into a STEAL row with its chat line and a ping. The scan summary says how many of each. It uses at most 15 extra searches per scan and stops for your own Search click as before. Items that stack (commodities) are left for you to Search. Turn it off with `/wuwei steals depth off`.
 

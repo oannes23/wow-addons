@@ -14,7 +14,10 @@ Prices.HAUL_MIN = 0.10 -- haul line threshold: net per unit at least 10% of the 
 Prices.THIN = 5 -- fewer inferred sales than this: the headline says "thin" (D-046)
 Prices.STALE = 86400 -- listing data older than this shows its age in short mode too
 Prices.MODES = { "full", "short", "off" }
-local FIELDS = { "floor", "median", "units", "cheap", "sells", "n", "perDay10", "trend", "sellsDays" } -- SPEC D-043 order
+-- Transfer-priced floor marker (D-068): a floor at least XFER_K x another house's sales (with XFER_SALES sales) and
+-- XFER_MIN copper above them. Mirrors the pipeline's K and V (wowf-ah-analysis transfers.py): change them together.
+Prices.XFER_K, Prices.XFER_MIN, Prices.XFER_SALES = 5, 100000, 3
+local FIELDS = { "floor", "median", "units", "cheap", "sells", "n", "perDay10", "trend", "sellsDays", "xfer" } -- D-043 order (+D-068)
 
 local HOUSE_COLORS = { [111] = "ff4080ff", [114] = "ffe04848", [117] = "ff40c8d0" }
 local GREY, GREEN, RED, YELLOW, ORANGE = "ffa0a0a0", "ff40e060", "ffff5050", "ffffd200", "ffffa030"
@@ -36,7 +39,7 @@ local function Split(s, sep)
 end
 
 local cache, cacheOf = {}, nil
--- { [house] = { floor =, median =, units =, cheap =, sells =, n =, perDay10 =, trend =, sellsDays = } } or nil.
+-- { [house] = { floor =, median =, units =, cheap =, sells =, n =, perDay10 =, trend =, sellsDays =, xfer = } } or nil.
 -- A house with an empty or malformed part is absent; a malformed field is nil.
 function Prices.Decode(id)
   local P = Prices.Get()
@@ -116,6 +119,26 @@ end
 local function Cut(h) return (ns.Post.Cut(h)) end
 local function Net(d, h) return d and d.sells and d.sells * (1 - Cut(h)) or nil end
 
+-- Best sales-backed price at a house other than h (at least XFER_SALES sales): copper, house; or nil.
+local function OtherSells(dec, h)
+  local best, bh
+  for oh, od in pairs(dec) do
+    if oh ~= h and od.sells and od.sells > 0 and (od.n or 0) >= Prices.XFER_SALES and (not best or od.sells > best) then
+      best, bh = od.sells, oh
+    end
+  end
+  return best, bh
+end
+
+-- " 25x Horde sales" (orange) when house h's floor looks transfer-priced against the other houses' sales (D-068).
+function Prices.XferMark(dec, h)
+  local d = dec and dec[h]
+  if not (d and d.floor) then return nil end
+  local ref, rh = OtherSells(dec, h)
+  if not ref or d.floor < Prices.XFER_K * ref or d.floor - ref < Prices.XFER_MIN then return nil end
+  return C(ORANGE, format(L[" %dx %s sales"], floor(d.floor / ref), ns.Plan.HouseName(rh)))
+end
+
 local function Ago(iso, now)
   local t = ns.Plan.ParseTime(iso)
   if not t then return nil end
@@ -149,7 +172,8 @@ function Prices.Lines(id, opts)
       else
         parts[1] = C(GREY, format(L["no sales %s"], win))
       end
-      parts[2] = d.floor and (L["floor"] .. " " .. Prices.Money(d.floor)) or C(GREY, L["none listed"])
+      parts[2] = d.floor and (L["floor"] .. " " .. Prices.Money(d.floor) .. (Prices.XferMark(dec, h) or ""))
+        or C(GREY, L["none listed"])
       local pd = Prices.PerDay(d.perDay10)
       if pd then parts[3] = pd end
       rows[#rows + 1] = { left, concat(parts, " · ") }
@@ -163,6 +187,9 @@ function Prices.Lines(id, opts)
         if d.n then
           det[#det + 1] = format(d.n == 1 and L["%d sale"] or L["%d sales"], d.n)
             .. (d.sellsDays and format(" (%dd)", d.sellsDays) or "")
+        end
+        if d.xfer and d.xfer > 0 then
+          det[#det + 1] = C(ORANGE, format(d.xfer == 1 and L["%d transfer left out"] or L["%d transfers left out"], d.xfer))
         end
         rows[#rows + 1] = { "   " .. C(GREY, concat(det, C(GREY, " · "))) }
       end

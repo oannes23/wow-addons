@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+- **Transfer-aware prices** (SPEC D-068). Some auction house "sales" are gold being moved, often between factions through Blackwater: a cheap item listed at a huge price and bought by the seller's partner. They are not prices you can sell at. From the next `wowf-analysis export-addon`:
+  - A sale at 5× or more the usual sale price at the dearer of the other two houses, and at least 10g above it, no longer counts toward an item's `sells`, its steal fair value, its best exit or its vendor-flip value. In the week to 11-23 this changed the value of 24 Blackwater items by more than 20%. Examples: Schematic: Flash Bomb 17g → 1g, Formula: Enchant Gloves - Riding Skill 100g → 15g.
+  - Fair values taken from asking prices (rare recipes) are capped at 2.5× what the other houses ask.
+  - The tooltip's detail line says how many sales were left out (`2 transfers left out`, orange).
+  - A floor priced 5× or more over the other house's sales, and at least 10g over them, is marked after the price (`floor 100g 25x Horde sales`, orange). Treat it as a transfer or a hopeful ask, not a price to match: Blackwater listings like that sold 7% of the time last week, against 35% for listings at market price.
+
 ## 0.10.0
 - **Check button** (SPEC D-067). In the Steals tab, **Check N** next to Scan steals runs the depth check on the N CHECK rows still open, without scanning again. When the search limit stops a scan's or a check's depth checks halfway, click Check a minute later to finish them. Also `/wuwei steals check`. It works even with automatic checks off, and a half-finished scan still continues where it stopped on your next Scan click.
 

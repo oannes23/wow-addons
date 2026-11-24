@@ -29,6 +29,11 @@ return function(ns)
       [9999] = "garbage;x,y",
       [3357] = "100,120,10,5,200,50,100,0;5000,5200,7,7,9000,30,40,12",
       [12784] = "2550000,2600000,2,2,2549600,8,3,-20;1,1,1,1,1,1,1,1,7",
+      -- D-068: Blackwater floor 100g against Horde sales of 1g (10 sales); 2 transfers left out of Blackwater's sales.
+      [5000] = "9000,9500,30,10,10000,10,20,0,7;1000000,1000000,1,1,200000,4,5,,7,2",
+      [5001] = "9000,9500,30,10,10000,10,20,0,7;40000,40000,1,1,,,,,,1",      -- 4x: under K
+      [5002] = "90,95,30,10,100,10,20,0,7;5000,5000,1,1,,,,,",               -- 50x but 49s 99c over: under V
+      [5003] = "9000,9500,30,10,10000,2,20,0,7;1000000,1000000,1,1,,,,,",    -- Horde sales too thin to compare
     },
   }
 end
@@ -188,7 +193,7 @@ def test_slash():
     slash("prices banana"); assert g.WuweiDB.prices == "full"
     printed = list(g.printed.values())
     assert any("usage: /wuwei prices" in x for x in printed)
-    assert any("prices: short · 7 items · listings 3h old" in strip(x) for x in printed), printed
+    assert any("prices: short · 11 items · listings 3h old" in strip(x) for x in printed), printed
     slash("status")
     assert any("prices: full" in strip(x) for x in g.printed.values())
     ns.PRICES = None
@@ -217,3 +222,20 @@ if __name__ == "__main__":
             fn()
     print("Wuwei prices harness: OK")
     print(smoke_generated_prices())
+
+
+def test_transfer_awareness():
+    # D-068: the floor marker, the count of transfer sales left out, and the guards (K, V, thin reference).
+    rt, ns = boot()
+    d = ns.Prices.Decode(5000)
+    assert d[117].xfer == 2 and d[114].xfer is None
+    got = lines(rt, ns, 5000, house=117)
+    assert got[0] == ("Blackwater (here)", "sells 20g thin · floor 100g 100x Horde sales · 0.5/d"), got
+    assert got[1] == ("   median 100g · 1 listed, 1 near floor · 4 sales (7d) · 2 transfers left out",), got
+    assert got[2] == ("Horde", "sells 1g · floor 90s · 2.0/d"), got     # 90s is no transfer ask against 20g
+    assert lines(rt, ns, 5001, house=117)[0] == ("Blackwater (here)", "no sales 7d · floor 4g"), "under K"
+    assert lines(rt, ns, 5001, house=117)[1] == ("   median 4g · 1 listed, 1 near floor · 1 transfer left out",)
+    assert lines(rt, ns, 5002, house=117)[0] == ("Blackwater (here)", "no sales 7d · floor 50s"), "under V"
+    assert lines(rt, ns, 5003, house=117)[0] == ("Blackwater (here)", "no sales 7d · floor 100g"), "thin reference"
+    assert "Horde sales" in lines(rt, ns, 5000, house=117, mode="short")[0][1]        # short mode keeps the marker
+    assert "|cffffa030" in ns.Prices.Lines(5000, rt.table_from({"mode": "full", "house": 117, "now": rt.globals().server}))[1][1]

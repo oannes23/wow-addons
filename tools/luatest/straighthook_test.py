@@ -84,6 +84,8 @@ end
 UIParent = {}
 function fire(e, ...) for _, f in ipairs(frames) do if (f.ev[e] or f.all) and f.OnEvent then f.OnEvent(f, e, ...) end end end
 SlashCmdList = {}
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 -- Tooltips
 postCalls = {}
 Enum = { TooltipDataType = { Item = 0, Spell = 1, Unit = 2, Object = 4 }, UIMapType = { Zone = 3 } }
@@ -254,6 +256,7 @@ def main() -> None:
     assert db.spots["1434:Booty Bay"] is None
     seed_test()
     guide_test()
+    orrery_test()
     guide_forever_levels_test()
     print("StraightHook harness: OK")
 
@@ -291,6 +294,51 @@ def seed_test() -> None:
     text = "\n".join(ns.Info.Lines().values())
     assert "no getaways at 25" in text and "item 6303" in text, text
 
+
+
+def orrery_test() -> None:
+    rt, g, ns = runtime()
+    db = g.StraightHookDB
+    regs = list(g.REG.values())
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "StraightHook"
+    opts = {o.label: o for o in regs[0].spec.options.values()}
+    assert list(opts) == ["Sound focus", "Info panel", "Fishing spell tooltip guide", "Values at", "Print the catch table",
+                          "Reset panel position"], list(opts)
+    assert opts["Sound focus"].get() is True and opts["Values at"].get() == "both"
+    g.printed = rt.table()
+    opts["Sound focus"].set(False)
+    assert db.sound is False and g.said("sound focus off")                  # same line as /hook sound off
+    g.cast()                                                                # off: casting leaves the volumes alone
+    assert db.savedCVars is None
+    g.stop(); g.step(10)
+    opts["Sound focus"].set(True)
+    assert db.sound is True and g.said("sound focus on")
+    g.cast()                                                                # on again: engaged through the same path
+    assert g.cvars.Sound_MusicVolume == "0"
+    opts["Sound focus"].set(False)                                          # off mid-cast restores, as the slash does
+    assert db.savedCVars is None and g.cvars.Sound_MusicVolume != "0"
+    g.stop(); g.step(10)
+    opts["Sound focus"].set(True)
+    opts["Info panel"].set(False)
+    assert db.panel is False and g.said("panel off")
+    opts["Info panel"].set(True)
+    assert db.panel is True and g.said("panel on")
+    opts["Fishing spell tooltip guide"].set(False)
+    assert db.guide is False and g.said("fishing spell tooltip guide off")
+    opts["Fishing spell tooltip guide"].set(True)
+    assert db.guide is True
+    opts["Values at"].set("117")
+    assert db.house == "117" and g.said("values: 117") and opts["Values at"].get() == "117"
+    opts["Values at"].set("both")
+    assert db.house == "both"
+    g.printed = rt.table()
+    opts["Print the catch table"].run()
+    assert len(g.printed) > 0
+    opts["Reset panel position"].run()
+    assert g.said("panel position reset")
+    g.printed = rt.table()
+    regs[0].spec.open()                                                     # = the compartment click: status
+    assert g.said("sound focus on") and g.said("spots logged")
 
 
 def guide_test() -> None:

@@ -117,15 +117,6 @@ function H.PLAYER_LOGOUT() ns.Sound.Restore() end
 local frame = CreateFrame("Frame")
 frame:SetScript("OnEvent", function(_, event, ...) local fn = H[event] if fn then fn(...) end end)
 
-EventUtil.ContinueOnAddOnLoaded(addonName, function()
-  InitDB()
-  ns.Sound.Restore() -- a crash or /reload mid-cast left the focus values in place
-  for event in pairs(H) do
-    if event:find("^UNIT_") then frame:RegisterUnitEvent(event, "player") else frame:RegisterEvent(event) end
-  end
-  ns.Info.HookTooltip()
-  ns.Guide.HookTooltip()
-end)
 
 ----------------------------------------------------------------------------------------------------
 -- Slash
@@ -140,9 +131,8 @@ end
 
 local function OnOff(arg, cur) if arg == "on" then return true elseif arg == "off" then return false end return not cur end
 
-SLASH_STRAIGHTHOOK1, SLASH_STRAIGHTHOOK2 = "/hook", "/straighthook"
-SlashCmdList.STRAIGHTHOOK = function(msg)
-  local cmd, arg = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
+-- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
+local function Do(cmd, arg)
   local db = ns.db
   if cmd == "sound" then
     db.sound = OnOff(arg, db.sound)
@@ -177,4 +167,46 @@ SlashCmdList.STRAIGHTHOOK = function(msg)
   end
 end
 
+SLASH_STRAIGHTHOOK1, SLASH_STRAIGHTHOOK2 = "/hook", "/straighthook"
+SlashCmdList.STRAIGHTHOOK = function(msg)
+  Do((msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$"))
+end
+
+-- Orrery's menu (repo ADR 0003): every row runs the same Do() as the slash command.
+local function OrreryOptions()
+  local db = ns.db
+  local function onoff(v) return v and "on" or "off" end
+  return {
+    { type = "toggle", label = L["Sound focus"], get = function() return db.sound end,
+      set = function(v) Do("sound", onoff(v)) end,
+      tip = L["Loud bites: effects up, music and other sound down while you fish."] },
+    { type = "toggle", label = L["Info panel"], get = function() return db.panel end,
+      set = function(v) Do("panel", onoff(v)) end, tip = L["The catch table and session stats beside the cast."] },
+    { type = "toggle", label = L["Fishing spell tooltip guide"], get = function() return db.guide end,
+      set = function(v) Do("guide", onoff(v)) end },
+    { type = "choice", label = L["Values at"], get = function() return tostring(db.house) end,
+      set = function(v) Do("house", v) end,
+      values = { { "both", L["Horde + Blackwater"] }, { "114", L["Horde"] }, { "117", L["Blackwater"] } } },
+    { type = "action", label = L["Print the catch table"], run = function() Do("show") end },
+    { type = "action", label = L["Reset panel position"], run = function() Do("panel", "reset") end },
+  }
+end
+
+function ns.RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("") end })
+end
+
 function StraightHook_OnCompartmentClick() SlashCmdList.STRAIGHTHOOK("") end
+
+-- Last, so every local above (and ns.RegisterOrrery) exists when the load callback runs.
+EventUtil.ContinueOnAddOnLoaded(addonName, function()
+  InitDB()
+  ns.Sound.Restore() -- a crash or /reload mid-cast left the focus values in place
+  for event in pairs(H) do
+    if event:find("^UNIT_") then frame:RegisterUnitEvent(event, "player") else frame:RegisterEvent(event) end
+  end
+  ns.Info.HookTooltip()
+  ns.Guide.HookTooltip()
+  ns.RegisterOrrery()
+end)

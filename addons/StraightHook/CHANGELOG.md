@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.0
+- Settings in the Orrery minimap menu when Orrery is installed (SPEC D-009); the slash command works as before.
+
 ## 0.3.2
 - **The other faction's capitals are no longer listed** in the Fishing tooltip. From about skill 150, Stormwind, Ironforge and Darnassus (one shared fish table) filled a Horde player's top five and pushed out zones you can actually fish.
 

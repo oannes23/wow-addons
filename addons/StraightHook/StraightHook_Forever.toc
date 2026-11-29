@@ -2,9 +2,10 @@
 ## Title: StraightHook
 ## Notes: Fishing helper: loud bites (sound focus), learned catch tables per spot with AH value, session stats
 ## Author: oannes23
-## Version: 0.3.2
+## Version: 0.4.0
 ## IconTexture: Interface\Icons\Trade_Fishing
 ## SavedVariables: StraightHookDB
+## OptionalDeps: Orrery
 ## AddonCompartmentFunc: StraightHook_OnCompartmentClick
 
 Locales\enUS.lua

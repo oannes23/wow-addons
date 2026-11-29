@@ -72,6 +72,7 @@ function Ledger.Add(kind, itemID, qty, unit, src, extra)
   e.book = Ledger.BookFor(e)
   local l = db.ledger
   l[#l + 1] = e
+  Ledger.added = (Ledger.added or 0) + 1 -- D-091: rows added since load (the entry count stalls at MAX_ENTRIES)
   while #l > Ledger.MAX_ENTRIES do tremove(l, 1) end
   cache = nil
   return e

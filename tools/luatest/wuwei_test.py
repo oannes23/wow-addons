@@ -78,7 +78,7 @@ loadReq = {}
 C_Item = { GetItemNameByID = function(id) return NAMES[id] end, RequestLoadItemDataByID = function(id) loadReq[#loadReq+1] = id end }
 """
 
-TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Steals.lua", "Keys.lua", "Core.lua"]
+TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
 
 
 def toc_files():
@@ -208,7 +208,7 @@ def main() -> None:
     g.faction = "Horde"; g.fire("AUCTION_HOUSE_SHOW")
     # Empty plan items and a missing plan entirely must not error either.
     ns.PLAN = rt.eval('{ generated = "bad", items = {} }'); g.fire("AUCTION_HOUSE_SHOW")
-    assert not f.rows[1].shown and "?" in f.header.text
+    assert not f.rows[1].shown and "data age unknown" in f.header.text  # D-088: was "?"
     assert ns.Tooltip.Line(4304) is None
     ns.PLAN = None; ns.BUILTIN_PLAN = None; g.fire("AUCTION_HOUSE_SHOW"); assert not f.rows[1].shown
     ns.PLAN = None; rt.execute("return nil")

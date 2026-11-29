@@ -1,0 +1,439 @@
+"""In-game loop harness for addons/Wuwei 0.21.0 (SPEC D-088 to D-091): freshness line, Suggested proposals, repost queue, Sync.
+
+  uv run --no-project --with lupa python tools/luatest/wuwei_loop_test.py
+Reuses the carry/keys mocks (mock server time 2026-11-09T07:42:00Z, builtin plan generated 07:00:00Z) with a fabricated
+ns.PLAN carrying `proposals` and `reposts` as the analysis repo's ADR 0005 defines them. No names appear here.
+"""
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wuwei_carry_test as wc  # noqa: E402
+import wuwei_keys_test as pk  # noqa: E402
+import wuwei_test as p1  # noqa: E402
+
+strip = p1.strip_colors
+ROOT = p1.ROOT
+
+LOOP_EXTRA = r"""
+reloads = 0
+if not UIParent then CreateFrame("Frame", "UIParent") end
+function ReloadUI() reloads = reloads + 1 end
+OWNED = { { auctionID = 1001, itemKey = { itemID = 2589 }, status = 0, quantity = 20, buyoutAmount = 120 } }
+cancelCost = 10
+cancelCalls = 0
+C_AuctionHouse.GetOwnedAuctions = function() return OWNED end
+C_AuctionHouse.GetCancelCost = function(id) return cancelCost end
+C_AuctionHouse.QueryOwnedAuctions = function() end
+Enum.AuctionStatus = { Active = 0, Sold = 1 }
+"""
+
+# ns.PLAN = the builtin sample plus the two new blocks. Entries marked BAD must be ignored whole.
+FIXTURE = r"""
+return function(ns)
+  local plan = {}
+  for k, v in pairs(ns.BUILTIN_PLAN) do plan[k] = v end
+  plan.proposals = { generated = "2026-11-09T07:00:00Z", items = {
+    { id = "p-5555-add-20261109", item = 5555, action = "add", from = 114, to = 117, qty = 10, buyMax = 1300, ask = 6599,
+      min = 4000, why = "BW 66s (64), 54/d; Horde 12s; dep 1s" },
+    { id = "p-7976-qty-20261109", item = 7976, action = "qty", qty = 5, why = "thin book" },
+    { id = "p-16051-ask-20261109", item = 16051, action = "ask", ask = 80000, why = "undercut to 1c under the floor" },
+    { id = "p-999-drop-20261109", item = 999, action = "drop", why = "dead line" },
+    { id = "bad1", item = -4, action = "add", ask = 5 },                 -- BAD: negative item
+    { id = "bad2", item = 77, action = "explode" },                      -- BAD: unknown action
+    { id = 12, item = 77, action = "drop" },                             -- BAD: id not a string
+    { id = "bad3", item = 77, action = "add", ask = -1 },                -- BAD: negative money, so an add without an ask
+    "garbage",                                                           -- BAD: not a table
+    { id = "p-6001-add-20261109", item = 6001, action = "add", qty = 2, buyMax = 500, ask = 2000, why = "x" },
+    { id = "p-6002-add-20261109", item = 6002, action = "add", qty = 2, buyMax = 500, ask = 2000, why = "y" },
+    { id = "p-6003-add-20261109", item = 6003, action = "add", qty = 2, buyMax = 500, ask = 2000, why = "z" },
+  } }
+  plan.reposts = { generated = "2026-11-09T07:00:00Z", items = {
+    { auction = 1001, item = 2589, house = 114, ours = 120, floor = 90, suggest = 89, min = 60, deposit = 0, at = "2026-11-09T07:00:00Z" },
+    { auction = "x", item = 2589, house = 114, ours = 120, suggest = 89, min = 60 },   -- BAD: auction not a number
+    { auction = 1002, item = 2589, house = 114, ours = -3, suggest = 89, min = 60 },   -- BAD: negative price
+    7,                                                                                 -- BAD
+  } }
+  ns.PLAN = plan
+end
+"""
+
+
+def boot(extra="", plan=True, role=None):
+    rt, ns = p1.boot(extra=wc.p2.EXTRA + pk.KEYS_EXTRA + wc.CARRY_EXTRA + LOOP_EXTRA + extra)
+    g = rt.globals()
+    g.WuweiDB.shuttle = True
+    rt.execute(wc.FIXTURE)(ns)
+    if plan:
+        rt.execute(FIXTURE)(ns)
+    if role == "other":
+        g.WuweiDB.roles = rt.eval('{ ["Player-9-00000009"] = "bank" }')
+    g.__wuwei_ns = ns
+    g.mkAH3()
+    g.fire("AUCTION_HOUSE_SHOW")
+    return rt, ns, g
+
+
+def say(g, since=0):
+    return "\n".join(strip(x) for x in list(g.printed.values())[since:])
+
+
+# ---- D-088 freshness ----------------------------------------------------------------------------------------------
+def test_freshness_colors():
+    rt, ns, g = boot(plan=False)
+    P = ns.Plan
+    base = g.server
+    gen = P.ParseTime("2026-11-09T07:00:00Z")
+    for hours, level, color in ((1, "ok", None), (2, "ok", None), (3, "amber", "ffffa030"), (6, "amber", "ffffa030"),
+                                (7, "red", "ffff4040")):
+        g.server = gen + int(hours * 3600)
+        f = P.Freshness()
+        assert f.level == level, (hours, f.level)
+        text, _ = P.FreshnessLine()
+        assert (("|c" + color) in text) if color else ("|c" not in text), (hours, text)
+        head = ns.Panel.HeaderText(114)
+        assert text in head, head                                      # the panel header carries the one line
+    g.server = gen + 3600
+    assert strip(P.FreshnessLine()[0]) == "data 1h old"
+    g.server = gen + 3 * 3600
+    assert strip(P.FreshnessLine()[0]) == "data 3h old"
+    g.server = gen + 7 * 3600
+    assert strip(P.FreshnessLine()[0]) == "data 7h old: STALE, plan keys still work"
+    g.SlashCmdList["WUWEI"]("status")
+    assert "data 7h old: STALE" in say(g)                              # /wuwei shows it too
+    # red does not disable the plan keys
+    assert len(ns.Plan.Plays(114)) > 0
+    g.server = base
+
+
+def test_freshness_missing_generated():
+    rt, ns, g = boot(plan=False)
+    rt.execute("""local ns = ...  ns.BUILTIN_PLAN.generated = nil""", ns)
+    f = ns.Plan.Freshness()
+    assert f.level == "amber" and f.text == "data age unknown", (f.level, f.text)
+    assert "data age unknown" in strip(ns.Panel.HeaderText(114))
+    rt.execute("""local ns = ...  ns.BUILTIN_PLAN.generated = "not a date" """, ns)
+    assert ns.Plan.Freshness().level == "amber"
+
+
+def test_clock_falls_back_to_time():
+    rt, ns, g = boot(plan=False)
+    rt.execute("saved = GetServerTime  GetServerTime = nil  function time() return 1794210120 + 7200 + 1 end")
+    assert ns.Plan.Freshness().level == "amber"
+    rt.execute("GetServerTime = saved")
+
+
+# ---- D-089 proposals ----------------------------------------------------------------------------------------------
+def rows(g):
+    f = g.WuweiSuggestFrame
+    return f, [r for r in f.rows.values() if r.shown]
+
+
+def test_proposals_render_and_cap():
+    rt, ns, g = boot()
+    open_ = list(ns.Proposals.Open().values())
+    assert [e.id for e in open_] == ["p-5555-add-20261109", "p-7976-qty-20261109", "p-16051-ask-20261109",
+                                     "p-999-drop-20261109", "p-6001-add-20261109"], [e.id for e in open_]   # 5 cap; bad ones skipped
+    assert len(list(ns.Proposals.All().values())) == 7                                       # 4 + 3 valid, all bad ignored
+    f, shown = rows(g)
+    assert f.shown and len(shown) == 5
+    txt = strip(shown[0].text.text)
+    assert txt.startswith("ADD item 5555") and "×10" in txt and "buy ≤ 13s" in txt
+    assert "ask 65s 99c" in txt and "min 40s" in txt and "BW 66s (64), 54/d" in txt, txt
+    assert strip(f.title.text) == "Suggested (5)"
+    assert f.points[1][2].name == "WuweiPanelFrame" and f.points[1][3] == "BOTTOMLEFT"       # under the Wuwei panel
+    assert not f.sync.shown                                                                   # nothing to sync yet
+
+
+def test_accept_applies_carry_edit_and_persists():
+    rt, ns, g = boot()
+    f, shown = rows(g)
+    shown[0].accept.scripts.OnClick()                                                         # add 5555
+    it = ns.Carry.Item(5555)
+    assert it and (it.qty, it.buyMax, it.ask, it.min, it["from"], it.to) == (10, 1300, 6599, 4000, 114, 117), it
+    d = g.WuweiDB.proposalDecisions["p-5555-add-20261109"]
+    assert d.d == "accept" and d.at == g.server
+    assert ns.Carry.Edited()
+    f, shown = rows(g)
+    assert len(shown) == 5 and strip(shown[0].text.text).startswith("QTY"), "the 6th proposal rolls in as one is decided"
+    shown[0].accept.scripts.OnClick()                                                         # qty 7976 -> 5
+    assert ns.Carry.Item(7976).qty == 5
+    f, shown = rows(g)
+    shown[0].accept.scripts.OnClick()                                                         # ask 16051
+    assert ns.Carry.Item(16051).ask == 80000
+    f, shown = rows(g)
+    assert strip(shown[0].text.text).startswith("DROP")
+    shown[0].accept.scripts.OnClick()                                                         # drop 999
+    assert ns.Carry.Item(999) is None
+    # persists: a fresh load with the saved decisions does not show them again
+    saved = {k: v for k, v in g.WuweiDB.proposalDecisions.items()}
+    lit = "{" + ",".join('["%s"]={d="%s",at=%d}' % (k, v.d, v.at) for k, v in saved.items()) + "}"
+    rt2, ns2, g2 = boot(extra="WuweiDB = { proposalDecisions = %s }" % lit)
+    ids = [e.id for e in ns2.Proposals.Open().values()]
+    assert ids == ["p-6001-add-20261109", "p-6002-add-20261109", "p-6003-add-20261109"], ids
+
+
+def test_reject_records_only():
+    rt, ns, g = boot()
+    f, shown = rows(g)
+    before = ns.Carry.Edited()
+    shown[0].reject.scripts.OnClick()
+    assert g.WuweiDB.proposalDecisions["p-5555-add-20261109"].d == "reject"
+    assert ns.Carry.Item(5555) is None and ns.Carry.Edited() == before                      # no carry edit
+    assert "p-5555-add-20261109" not in [e.id for e in ns.Proposals.Open().values()]
+
+
+def test_accept_that_cannot_apply_is_refused_and_unrecorded():
+    rt, ns, g = boot()
+    rt.execute("""local ns = ...  ns.PLAN.proposals.items[1] = { id = "p-1-qty", item = 4242, action = "qty", qty = 3 }""", ns)
+    e = ns.Proposals.Open()[1]
+    ok, why = ns.Proposals.Accept(e)
+    assert not ok and "not on the carry list" in why
+    assert g.WuweiDB.proposalDecisions["p-1-qty"] is None
+    n = len(g.printed)
+    ns.Suggest.Refresh()
+    f, shown = rows(g)
+    shown[0].accept.scripts.OnClick()
+    assert "could not accept" in say(g, n)
+
+
+def test_absent_or_malformed_blocks_are_tolerated():
+    for blob in ("nil", "5", '"x"', "{}", "{ items = 3 }", "{ items = { 1, 'a', {} } }"):
+        rt, ns, g = boot()
+        rt.execute("local ns = ...  ns.PLAN.proposals = %s  ns.PLAN.reposts = %s" % (blob, blob), ns)
+        assert len(list(ns.Proposals.Open().values())) == 0 and len(list(ns.Repost.All().values())) == 0
+        ns.Keys.Rebuild()
+        g.SlashCmdList["WUWEI"]("suggest")
+        g.SlashCmdList["WUWEI"]("status")
+    rt, ns, g = boot(plan=False)                                                             # no ns.PLAN at all (builtin)
+    assert len(list(ns.Proposals.Open().values())) == 0
+    assert "nothing open" in "\n".join(list(ns.Proposals.Slash("").values()))
+
+
+def test_text_is_sanitised():
+    rt, ns, g = boot()
+    rt.execute("""local ns = ...  ns.PLAN.proposals.items[1].why = "bad |cffff0000red|r\\nline " .. string.rep("x", 300)""", ns)
+    e = ns.Proposals.Open()[1]
+    assert "|" not in e.why and "\n" not in e.why and len(e.why) <= 120
+
+
+def test_role_gate_and_toggle():
+    rt, ns, g = boot(role="other")
+    assert len(list(ns.Proposals.Open().values())) == 0 and not (g.WuweiSuggestFrame and g.WuweiSuggestFrame.shown)
+    assert len(list(ns.Repost.Plays(114).values())) == 0
+    rt, ns, g = boot()
+    g.SlashCmdList["WUWEI"]("suggest off")
+    assert len(list(ns.Proposals.Open().values())) == 0 and not g.WuweiSuggestFrame.shown
+    g.SlashCmdList["WUWEI"]("suggest on")
+    assert len(list(ns.Proposals.Open().values())) == 5 and g.WuweiSuggestFrame.shown
+
+
+def test_slash_accept_reject_and_orrery():
+    rt, ns, g = boot()
+    g.SlashCmdList["WUWEI"]("suggest reject 1")
+    g.SlashCmdList["WUWEI"]("suggest accept 1")                                              # was #2: the qty line
+    assert ns.Carry.Item(7976).qty == 5
+    labels = [strip(o.label) for o in [r for r in g.REG.values() if r.e != "Augur.Provide"][0].spec.options.values() if o.label]
+    for want in ("Show Suggested", "Repost queue", "Sync button reloads the UI"):
+        assert want in labels, labels
+
+
+# ---- D-090 repost queue -------------------------------------------------------------------------------------------
+def head_signal(ns):
+    q = list(ns.Keys.state.queue.values())
+    return q[0].item.signal if q else None
+
+
+def test_repost_offered_and_costed():
+    rt, ns, g = boot()
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    assert head_signal(ns) == "REPOST", "the repost leads the queue"
+    assert len(list(ns.Repost.All().values())) == 1                                            # three bad entries ignored
+    head, step = pk.banner(g)
+    assert "REPOST" in head and "cancel and post at 89c" in head, head
+    pk.press(g, "accept")                                                                       # search
+    assert [s.id for s in g.sent.values()] == [2589] and ns.Keys.state.phase == "searching"
+    g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")                                                                       # live check passes
+    out = say(g, n)
+    assert "cancel your auction in Blizzard's Auctions tab" in out and "post at 89c" in out and "cancel cost 10c" in out, out
+    assert "Cancel it in Blizzard's Auctions tab, then post at 89c" in pk.banner(g)[1]
+    assert not [c for c in g.ahCalls.values() if c.name in ("CancelAuction", "PostCommodity", "PostItem")], "never cancels or posts"
+    # the auction leaves the owned list (the player cancelled it): the entry leaves the queue
+    rt.execute("OWNED = {}")
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    assert head_signal(ns) != "REPOST"
+
+
+def test_repost_live_price_uses_the_current_floor():
+    rt, ns, g = boot()
+    rt.execute("LISTINGS[2589] = { { 100, 100 }, { 100, 130 } }")                              # floor moved to 100 since the snapshot
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")
+    assert "post at 99c" in say(g, n)                                                           # floor - 1c, not the stale suggest
+
+
+def test_repost_skipped_when_floor_not_under_ours():
+    for listing in ("{ { 100, 120 } }", "{ { 100, 150 } }", "{}"):                              # the floor equals ours, above it, or none
+        rt, ns, g = boot()
+        rt.execute("LISTINGS[2589] = %s" % listing)
+        g.fire("OWNED_AUCTIONS_UPDATED")
+        assert head_signal(ns) == "REPOST"
+        pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+        n = len(g.printed)
+        pk.press(g, "accept")
+        assert say(g, n) == "", "a stale entry is skipped silently"
+        assert head_signal(ns) != "REPOST"
+
+
+def test_repost_skipped_when_ours_is_gone_or_under_min():
+    rt, ns, g = boot()
+    rt.execute("OWNED = {}")
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    assert head_signal(ns) != "REPOST"                                                           # gone: never offered
+    rt, ns, g = boot()
+    rt.execute("OWNED[1].status = 1")                                                           # a Sold row is not ours-to-repost
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    assert head_signal(ns) != "REPOST"
+    rt, ns, g = boot()
+    rt.execute("LISTINGS[2589] = { { 100, 50 } }")                                              # 1c under 50 is under min 60
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")
+    assert say(g, n) == "" and head_signal(ns) != "REPOST"
+
+
+def test_repost_cost_guard_rule_11():
+    # gain = 20 x (89 - 60) x 0.95 = 551c; 10 % = 55c. deposit 100c: refused, with the numbers shown.
+    rt, ns, g = boot()
+    rt.execute("local ns = ...  ns.PLAN.reposts.items[1].deposit = 100", ns)
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")
+    out = say(g, n)
+    assert "not offered" in out and "deposit 1s" in out and "rule 11" in out and "gain 5s 51c" in out, out
+    assert head_signal(ns) != "REPOST" and not [c for c in g.ahCalls.values() if c.name == "CancelAuction"]
+    # the cancel cost counts too: deposit 0, cancel cost 60c > 55c
+    rt, ns, g = boot()
+    rt.execute("cancelCost = 60")
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")
+    assert "not offered" in say(g, n)
+    # at the limit it is offered: 55c cost against 551c gain
+    rt, ns, g = boot()
+    rt.execute("cancelCost = 55")
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+    n = len(g.printed)
+    pk.press(g, "accept")
+    assert "post at 89c" in say(g, n)
+
+
+def test_repost_toggle_and_house():
+    rt, ns, g = boot()
+    g.fire("OWNED_AUCTIONS_UPDATED")
+    assert head_signal(ns) == "REPOST"
+    g.SlashCmdList["WUWEI"]("reposts off")
+    assert head_signal(ns) != "REPOST"
+    g.SlashCmdList["WUWEI"]("reposts on")
+    assert head_signal(ns) == "REPOST"
+    g.zone, g.subzone = "Gadgetzan", ""
+    ns.House.ResetProbe()
+    ns.Keys.Rebuild()
+    assert head_signal(ns) != "REPOST", "an entry is offered only at its own house"
+
+
+# ---- D-091 sync ---------------------------------------------------------------------------------------------------
+def test_sync_only_after_new_rows():
+    rt, ns, g = boot()
+    S = ns.Sync
+    assert not S.Pending() and not g.WuweiSuggestFrame.sync.shown
+    ns.Ledger.Add("buy", 2589, 5, 90, "test")
+    g.fire("COMMODITY_PURCHASE_SUCCEEDED")
+    assert S.Pending() and g.WuweiSuggestFrame.shown and g.WuweiSuggestFrame.sync.shown
+    assert g.WuweiSuggestFrame.sync.scripts.OnClick
+    g.WuweiSuggestFrame.sync.scripts.OnClick()
+    assert g.reloads == 1
+    S.Init()                                                                                    # what a reload does: the baseline restarts
+    assert not S.Pending()
+
+
+def test_sync_hint_when_reload_disabled_and_not_automatic():
+    rt, ns, g = boot()
+    ns.Ledger.Add("buy", 2589, 5, 90, "test")
+    assert g.reloads == 0, "never automatic"
+    g.SlashCmdList["WUWEI"]("sync off")
+    n = len(g.printed)
+    g.SlashCmdList["WUWEI"]("sync")
+    assert g.reloads == 0 and "type /reload" in say(g, n)
+    g.SlashCmdList["WUWEI"]("sync on")
+    g.SlashCmdList["WUWEI"]("sync")
+    assert g.reloads == 1
+    rt, ns, g = boot()                                                                          # nothing new: the command says so
+    n = len(g.printed)
+    g.SlashCmdList["WUWEI"]("sync")
+    assert g.reloads == 0 and "nothing new" in say(g, n)
+
+
+def test_sync_role_gate_decision_and_busy():
+    rt, ns, g = boot(role="other")
+    ns.Ledger.Add("buy", 2589, 5, 90, "test")
+    assert not ns.Sync.Pending()
+    rt, ns, g = boot()
+    f, shown = rows(g)
+    shown[0].reject.scripts.OnClick()                                                           # a decision needs the import too
+    assert ns.Sync.Pending() and g.WuweiSuggestFrame.sync.shown
+    ns.Keys.state.phase = "quoted"                                                              # never mid-purchase
+    ns.Suggest.Refresh()
+    assert not g.WuweiSuggestFrame.sync.shown
+    ns.Keys.state.phase = "idle"
+
+
+def test_sync_survives_a_full_ledger():
+    rt, ns, g = boot()
+    rt.execute("local ns = ...  ns.Ledger.MAX_ENTRIES = 2  for i = 1, 3 do ns.Ledger.Add('buy', 2589, 1, 90, 't') end", ns)
+    assert ns.Sync.Pending()
+
+
+def test_mailbox_context_and_after_close():
+    rt, ns, g = boot()
+    g.MailFrame = g.CreateFrame("Frame", "MailFrame")
+    g.fire("AUCTION_HOUSE_CLOSED")
+    g.fire("MAIL_SHOW")
+    f = g.WuweiSuggestFrame
+    assert f.shown and f.points[1][2].name == "MailFrame"
+    ns.Ledger.Add("sold", 2589, 1, 90, "t")
+    g.fire("MAIL_CLOSED")
+    assert f.shown and f.sync.shown                                                              # still offered after the window closes
+    assert f.points[1][2].name == "UIParent"
+
+
+def test_no_forbidden_calls_in_new_files():
+    for name in ("Proposals.lua", "Repost.lua", "Sync.lua", "Suggest.lua"):
+        for n, line in enumerate((ROOT / name).read_text().splitlines(), 1):
+            code = line.split("--", 1)[0]
+            assert not re.search(r"CancelAuction|PostItem|PostCommodity|PlaceBid|ConfirmPost|StartCommoditiesPurchase|SendMail", code), \
+                f"{name}:{n}: {code.strip()}"
+    assert "ReloadUI" in (ROOT / "Sync.lua").read_text()
+    toc = (ROOT / "Wuwei_Forever.toc").read_text()
+    assert "## Version: 0.21.0" in toc
+
+
+def main():
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
+    print("Wuwei in-game loop harness: OK")
+
+
+if __name__ == "__main__":
+    main()

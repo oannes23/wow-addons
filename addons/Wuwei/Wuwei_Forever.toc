@@ -2,7 +2,7 @@
 ## Title: Wuwei
 ## Notes: Surfaces the right AH action at the right moment from your market pipeline (buy, sell, shuttle, hold, steals, vendor flips)
 ## Author: oannes23
-## Version: 0.20.1
+## Version: 0.21.0
 ## IconTexture: Interface\Icons\INV_Misc_QuestionMark
 ## SavedVariables: WuweiDB
 ## OptionalDeps: Orrery, Augur
@@ -26,11 +26,15 @@ MailHand.lua
 Post.lua
 Carry.lua
 CarryList.lua
+Proposals.lua
+Repost.lua
+Sync.lua
 Tooltip.lua
 Markets.lua
 Shop.lua
 Vendor.lua
 Panel.lua
+Suggest.lua
 Steals.lua
 Keys.lua
 Core.lua

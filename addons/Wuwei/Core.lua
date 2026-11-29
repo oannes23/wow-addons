@@ -6,6 +6,7 @@
 local addonName, ns = ...
 
 local format = string.format
+local L = ns.L
 
 local DEFAULTS = {
   version = 1,
@@ -51,6 +52,7 @@ local function Status()
   Say(format("plan source: %s | generated: %s | age: %s | items: %d",
     Plan.IsBuiltin() and "BUILTIN SAMPLE (no Data/Plan.lua)" or tostring(p.source), tostring(p and p.generated),
     Plan.AgeText(), n))
+  Say((Plan.FreshnessLine())) -- D-088
   Say(format("plays at this house: %d | shuttle: %s%s", #Plan.Plays(house), ns.db.shuttle and "on" or "off",
     ns.db.shuttle and "" or format(" (%d shuttle items shown as info only)", Plan.ShuttleHidden(house))))
   Say(format("ledger entries: %d | post helper: %s", #ns.Ledger.Entries(), tostring(ns.db.post)))
@@ -58,6 +60,9 @@ local function Status()
   Say(ns.Prices.StatusLine())
   Say(ns.Carry.StatusLine())
   Say(ns.Role.StatusLine())
+  Say(format(L["suggested: %s · %d open · reposts: %s · sync: %s"], ns.db.suggest == false and L["off"] or L["on"],
+    #ns.Proposals.Open(), ns.db.reposts == false and L["off"] or L["on"],
+    ns.Sync.Pending() and L["pending (/wuwei sync)"] or L["nothing new"]))
   local remembered = 0
   for _, v in pairs(type(ns.db.vendorStock) == "table" and ns.db.vendorStock or {}) do
     if type(v) == "table" and type(v.items) == "table" then for _ in pairs(v.items) do remembered = remembered + 1 end end
@@ -180,6 +185,19 @@ local function Do(cmd, rest)
       or ns.L["plan buys: off (the key queue buys only from the carry list)"])
     if ns.Keys.Rebuild then ns.Keys.Rebuild() end
     if ns.Keys.Banner then ns.Keys.Banner.Refresh() end
+  elseif cmd == "suggest" then -- D-089
+    for _, line in ipairs(ns.Proposals.Slash(rest)) do Say(line) end
+  elseif cmd == "sync" then -- D-091
+    local msg = ns.Sync.Slash(rest)
+    if msg then Say(msg) end
+    ns.Suggest.Refresh()
+  elseif cmd == "reposts" then -- D-090
+    local a = (rest or ""):lower()
+    if a == "on" then ns.db.reposts = nil elseif a == "off" then ns.db.reposts = false
+    elseif a ~= "" then Say("usage: /wuwei reposts [on|off]") return end
+    Say(format(L["reposts: %s (%d offered at this house)"], ns.db.reposts == false and L["off"] or L["on"],
+      ns.Repost.Count(ns.House.Detect())))
+    if ns.Keys.Rebuild then ns.Keys.Rebuild() ns.Keys.Banner.Refresh() end
   elseif cmd == "partner" then -- D-086
     Say(ns.MailHand.Slash(rest))
   elseif cmd == "list" then -- D-082
@@ -194,7 +212,7 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [fill on|off] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | planbuys [on|off] | partner <Name Surname>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -225,6 +243,15 @@ local function OrreryOptions()
     { type = "toggle", label = L["Plan buys (strategy B)"], get = function() return ns.db.planBuys == true end,
       set = function(v) Do("planbuys", v and "on" or "off") end,
       tip = L["Off: the key queue buys only from the carry list. On: the daily plan's endgame-accumulation buys join it."] },
+    { type = "toggle", label = L["Show Suggested"], get = function() return ns.db.suggest ~= false end,
+      set = function(v) Do("suggest", v and "on" or "off") end,
+      tip = L["Carry-list proposals from the pipeline, with Accept and Reject (bank alts only)."] },
+    { type = "toggle", label = L["Repost queue"], get = function() return ns.db.reposts ~= false end,
+      set = function(v) Do("reposts", v and "on" or "off") end,
+      tip = L["Offers to reprice your undercut auctions in the key queue, after a live check."] },
+    { type = "toggle", label = L["Sync button reloads the UI"], get = function() return ns.db.syncReload ~= false end,
+      set = function(v) Do("sync", v and "on" or "off") end,
+      tip = L["Off: the Sync button only prints the /reload hint."] },
     { type = "toggle", label = L["Fill the carry price when posting"], get = function() return ns.db.postFill == true end,
       set = function(v) Do("post", "fill " .. (v and "on" or "off")) end,
       tip = L["Writes the verdict's price into Blizzard's price box. Turn off if a Post click is ever blocked."] },
@@ -279,6 +306,7 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   ns.MailHand.Init()
   ns.Steals.Init()
   ns.Vendor.Init()
+  ns.Suggest.Init()
   ns.RegisterOrrery()
 end)
 

@@ -140,7 +140,7 @@ function Panel.HeaderText(house)
   local Plan = ns.Plan
   local hname = house and format("%s AH (%d)", Plan.HouseName(house), house) or L["unknown AH"]
   local regime = Plan.Regime(house)
-  local parts = { hname, format(L["data %s old"], Plan.AgeText()) }
+  local parts = { hname, (Plan.FreshnessLine()) } -- D-088
   if Plan.IsBuiltin() then parts[#parts + 1] = L["SAMPLE DATA"] end
   if regime then parts[#parts + 1] = L["market: "] .. regime:upper() end
   local hidden = house and Plan.ShuttleHidden(house) or 0

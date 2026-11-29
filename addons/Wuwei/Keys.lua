@@ -10,7 +10,7 @@
 local _, ns = ...
 local L = ns.L
 
-local format, min, ipairs = string.format, math.min, ipairs
+local format, min, ipairs, floor = string.format, math.min, ipairs, math.floor
 local GetTime = GetTime
 
 local Keys = {}
@@ -38,6 +38,7 @@ function Keys.Mode(play, house)
   local sig = play.item.signal
   if sig == "BUY" then return "buy" end
   if sig == "SELL" then return "sell" end
+  if sig == "REPOST" then return "repost" end -- D-090
   if sig == "CARRY" and play.item.mode then return play.item.mode end -- per route and house (D-079)
   if sig == "SHUTTLE" or sig == "CARRY" then return (house == ns.Plan.BLACKWATER) and "sell" or "buy" end
 end
@@ -53,6 +54,7 @@ end
 -- D-080: sells only while you hold the item; carry buys until your bags hold their qty. Sells first, then buys.
 -- Returns the play to queue (a carry buy is copied with its cap lowered to what's left), or nil.
 local function Gate(p, house)
+  if p.item and p.item.signal == "REPOST" then return p, "repost" end -- D-090: the auction, not the bags, gates it
   local mode, held = Keys.Mode(p, house), Held(p.id)
   if held == nil then return p, mode end
   if mode == "sell" then return held > 0 and p or nil, mode end
@@ -90,6 +92,7 @@ function Keys.Rebuild()
   local oldIdx = S.idx or 1
   local keepID = S.queue[S.idx] and S.queue[S.idx].id
   local sells, buys = {}, {}
+  local reposts = (ns.Repost and ns.Repost.Plays(house)) or {} -- D-090: undercut auctions of ours, at the head
   local carried = {}
   local function Add(p)
     local g, mode = Gate(p, house)
@@ -99,10 +102,13 @@ function Keys.Rebuild()
   for _, p in ipairs(ns.Plan.Plays(house)) do
     if Keys.PlanPlay(p) and not carried[p.id] then Add(p) end
   end
-  local q = sells
+  local q = {}
+  for _, p in ipairs(reposts) do q[#q + 1] = p end
+  for _, p in ipairs(sells) do q[#q + 1] = p end
   for _, p in ipairs(buys) do q[#q + 1] = p end
   if Held(0) == nil then -- no bag API: the plan order as before (sells weren't gated, so don't reorder them)
     q = {}
+    for _, p in ipairs(reposts) do q[#q + 1] = p end
     for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do q[#q + 1] = p end
     for _, p in ipairs(ns.Plan.Plays(house)) do
       if Keys.PlanPlay(p) and not carried[p.id] then q[#q + 1] = p end
@@ -127,6 +133,7 @@ end
 
 function Keys.Reset()
   S.phase, S.qty, S.unit, S.total, S.searchAt, S.note, S.purchasingAt = "idle", nil, nil, nil, nil, nil, nil
+  S.offer = nil
 end
 
 local function AHOpen()
@@ -177,9 +184,14 @@ function Keys.BannerText()
   local n = #S.queue
   local head = format("[%d/%d] %s %s%s · %s", S.idx, n, Plan.Colorize(it.signal, it.signal), ItemName(play.id),
     it.qtyCap and (" ×" .. it.qtyCap) or "", Plan.Rule(it, house))
+  if it.signal == "REPOST" then head = format("[%d/%d] %s %s · %s", S.idx, n, Plan.Colorize("REPOST", "REPOST"),
+    ItemName(play.id), Plan.Rule(it, house)) end
   local skip = format(L["Skip: next (%d/%d)"], S.idx % n + 1, n)
   local step
-  if mode == "sell" then
+  if mode == "repost" then
+    step = S.offer or (S.phase == "searching" and L["Searching... (Accept re-sends after a few seconds)"])
+      or L["Accept: check the live floor (a search), then it says what to cancel and post"]
+  elseif mode == "sell" then
     step = format(L["Accept: open the sell flow (post with Blizzard's Post button, sell ≥ %s)"], Plan.Money(it.sellMin))
   elseif S.gear then
     step = it.buyMax and format(L["Gear: Blizzard's list is open; click Buyout on a listing ≤ %s (Accept searches again)"],
@@ -353,6 +365,38 @@ local function DoQuoted(play)
   end
 end
 
+-- D-090: one repost entry. idle: search; ready: judge live and either say what to cancel and post, or drop the entry.
+-- Nothing here cancels or posts (CancelAuction and Post* are HasRestrictions; the player clicks Blizzard's buttons).
+local function DropRepost(play)
+  ns.Repost.Skip(play.item.repost.auction)
+  Keys.Rebuild()
+end
+
+local function AcceptRepost(play)
+  local e = play.item.repost
+  if S.phase == "idle" then
+    if IsCommodity(play.id) == false then return DropRepost(play) end -- gear: no commodity floor to read
+    return DoSearch(play)
+  elseif S.phase == "searching" then
+    if S.searchAt and GetTime() - S.searchAt > Keys.SEARCH_RETRY then return DoSearch(play) end
+    Say(L["Still searching; wait for the results."])
+    return
+  end
+  local live = ns.Carry.Live(nil, true, play.id, nil)
+  local r = ns.Repost.Judge(e, ns.Repost.Owned(e.auction), { floor = live.ready and live.lowest or nil,
+    cancel = ns.Repost.CancelCost(e.auction) }, ns.Carry.CutAt(e.house))
+  if r.action == "skip" then return DropRepost(play) end -- stale: silent
+  local Money = ns.Plan.Money
+  if r.action == "guard" then
+    Say(format(L["Repost %s not offered: deposit %s + cancel cost %s is over 10%% of the gain %s (rule 11)."],
+      ItemName(play.id), Money(e.deposit), r.cancelKnown and Money(r.cost - e.deposit) or "?", Money(floor(r.gain))))
+    return DropRepost(play)
+  end
+  S.offer = format(L["Cancel it in Blizzard's Auctions tab, then post at %s"], Money(r.price))
+  Say(format(L["Repost %s: cancel your auction in Blizzard's Auctions tab (cancel cost %s, deposit %s), then post at %s."],
+    ItemName(play.id), r.cancelKnown and Money(r.cost - e.deposit) or "?", Money(e.deposit), Money(r.price)))
+end
+
 local function AcceptImpl()
   if not AHOpen() then Say(L["Open the auction house first."]) return end
   if Keys.snipe.phase ~= "idle" then Say(L["A snipe is in progress; press the snipe key to finish it."]) return end
@@ -363,6 +407,7 @@ local function AcceptImpl()
     return
   end
   local it = play.item
+  if Keys.Mode(play, S.house) == "repost" then return AcceptRepost(play) end -- D-090: checks and prices only
   if Keys.Mode(play, S.house) == "sell" then return OpenSell(play) end
   if not it.buyMax then Say(L["No buy limit in the plan; nothing to accept"]) return end
   if S.phase == "idle" then
@@ -626,6 +671,11 @@ end
 local H = {}
 
 function H.AUCTION_HOUSE_SHOW()
+  if ns.Repost then ns.Repost.ResetSkipped() end
+  local AH = C_AuctionHouse
+  if ns.Repost and ns.Repost.On() and #ns.Repost.All() > 0 and AH and AH.QueryOwnedAuctions then
+    pcall(AH.QueryOwnedAuctions, {}) -- a read (D-090): the live check needs the owned list; OWNED_AUCTIONS_UPDATED rebuilds
+  end
   Keys.Rebuild()
   Banner.Show()
   local T = _G.C_Timer
@@ -639,6 +689,11 @@ end
 -- Posting or buying changes the bags: re-gate the queue (D-080).
 function H.BAG_UPDATE_DELAYED()
   if AHOpen() and not Busy() then Keys.Rebuild() end
+end
+
+-- The owned list loaded or changed: a repost entry appears when its auction is ours, leaves when it is gone (D-090).
+function H.OWNED_AUCTIONS_UPDATED()
+  if AHOpen() and not Busy() and ns.Repost and #ns.Repost.All() > 0 then Keys.Rebuild() end
 end
 
 function H.AUCTION_HOUSE_CLOSED()

@@ -3,6 +3,8 @@ local _, ns = ...
 
 local pairs, type, tonumber, floor, sort, format = pairs, type, tonumber, math.floor, table.sort, string.format
 
+local L = ns.L
+
 local Plan = {}
 ns.Plan = Plan
 
@@ -120,12 +122,36 @@ function Plan.ParseTime(s)
   return DaysFromCivil(tonumber(y), tonumber(mo), tonumber(d)) * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
 end
 
+-- D-088: server time, with Lua's time() as the fallback if the global is ever missing.
+function Plan.Now()
+  if type(GetServerTime) == "function" then return GetServerTime() end
+  return time()
+end
+
 function Plan.AgeSeconds()
   local p = Plan.Get()
   local t = p and Plan.ParseTime(p.generated)
   if not t then return nil end
-  local age = GetServerTime() - t
+  local age = Plan.Now() - t
   return age < 0 and 0 or age
+end
+
+-- D-088: the one freshness line. level: "ok" (<= 2 h), "amber" (> 2 h, or the age is unknown), "red" (> 6 h).
+Plan.FRESH_AMBER, Plan.FRESH_RED = 2 * 3600, 6 * 3600
+function Plan.Freshness(age)
+  if age == nil then age = Plan.AgeSeconds() end
+  if not age then return { level = "amber", text = L["data age unknown"] } end
+  local t = format(L["data %s old"], Plan.AgeText(age))
+  if age > Plan.FRESH_RED then return { age = age, level = "red", text = format(L["%s: STALE, plan keys still work"], t) } end
+  if age > Plan.FRESH_AMBER then return { age = age, level = "amber", text = t } end
+  return { age = age, level = "ok", text = t }
+end
+
+local FRESH_COLOR = { amber = "ffffa030", red = "ffff4040" }
+function Plan.FreshnessLine(age)
+  local f = Plan.Freshness(age)
+  local c = FRESH_COLOR[f.level]
+  return c and ("|c" .. c .. f.text .. "|r") or f.text, f
 end
 
 function Plan.AgeText(age)
@@ -151,7 +177,7 @@ end
 -- INFO is muted orange: shuttle information, not a play.
 local COLORS = { SELL = "ff40e060", BUY = "ff40c0ff", SHUTTLE = "ffffa030", HOLD = "ffa0a0a0", AVOID = "ffff4040",
   INFO = "ffb08050", STEAL = "ffff66cc", CHECK = "ffffcc66", CARRY = "ffff9933",
-  VENDOR = "ff00ffcc" } -- STEAL: watchlist listing at or below its alert price (SPEC D-037); CHECK: same, but depth unverified (D-051)
+  VENDOR = "ff00ffcc", REPOST = "ff66ccff" } -- STEAL: watchlist listing at or below its alert price (SPEC D-037); CHECK: same, but depth unverified (D-051)
 local LABELS = { INFO = "SHUTTLE (off)" }
 function Plan.Colorize(signal, text) return "|c" .. (COLORS[signal] or "ffffffff") .. text .. "|r" end
 function Plan.Label(signal) return LABELS[signal] or signal end
@@ -190,6 +216,8 @@ function Plan.Rule(it, house)
     return "→ " .. (Plan.ShuttleInfo(it) or "")
   elseif sig == "CARRY" and ns.Carry then
     return ns.Carry.Rule(it, house)
+  elseif sig == "REPOST" and ns.Repost then
+    return ns.Repost.Rule(it)
   end
   local ref = Plan.RefPrice(it, house)
   return ref and ("ref " .. Plan.Money(ref)) or ""

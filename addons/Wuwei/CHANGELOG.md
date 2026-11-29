@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+- **Freshness line** (SPEC D-088). The panel header and `/wuwei status` show one line, the age of the plan data: plain up to 2 h, amber over 2 h, red over 6 h (`data 7h old: STALE, plan keys still work`). A plan with no readable timestamp reads `data age unknown`.
+- **Suggested** (SPEC D-089). On the bank alt, the pipeline's carry proposals show under the Wuwei panel at the auction house and beside the mailbox: up to 5 open, each with its reason, **Accept** and **Reject**. Accept changes the carry list at once, through the same edit path as the carry list window (add a line, change a quantity or ask, drop a line). Decisions are kept in `WuweiDB.proposalDecisions` (ids and a time, no names) and go back to the pipeline on the next `/reload`. `/wuwei suggest [on|off|accept <n>|reject <n>]`, and "Show Suggested" in the Orrery menu.
+- **Repost queue** (SPEC D-090). An auction of yours that the pipeline saw undercut shows at the head of the key queue as `REPOST`, at its own house. Accept searches, then checks live: you are still above the floor, the new price (1c under the floor) keeps the line's min, and the deposit plus the cancel cost are no more than 10 % of the margin (playbook rule 11). A stale entry is dropped silently; a costly one says why. Wuwei never cancels or posts: it tells you what to cancel in Blizzard's Auctions tab and the price to post at. `/wuwei reposts [on|off]`, and "Repost queue" in the Orrery menu.
+- **Sync button** (SPEC D-091). After a session that added ledger rows (or a Suggested decision), **Sync** appears; click it to `/reload` so the pipeline imports them. Never automatic. If a click ever turns out to be blocked, "Sync button reloads the UI" off (or `/wuwei sync off`) makes the button print "type /reload" instead.
+- The new panels show on bank alts only (or with no bank alt set), like the key queue.
+
 ## 0.20.1
 - `/wuwei partner` takes Forever's "Name Surname" names. It refused the space before.
 - The key queue no longer offers the daily plan's strategy B buys (endgame accumulation, such as Essence of Fire); it buys only from the carry list (SPEC D-087). `/wuwei planbuys on`, or "Plan buys (strategy B)" in the Orrery menu, brings them back.

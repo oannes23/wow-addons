@@ -4,6 +4,28 @@
 We build addons for **World of Warcraft: Forever** (launched 2026-11-04; codename **Camelot**; `WOW_PROJECT_ID` **18**; client 1.60.x; TOC `## Interface: 16001`; TOC file `<Name>_Forever.toc`).
 - **Not Retail/Midnight, not Classic Era.** Forever = **Mainline 12.1.5 engine/API + Midnight addon restrictions (secret values) + Vanilla-era content + `Camelot/` UI overrides.**
 - Forever postdates the model's training data. **Never answer an API question from memory.** Look it up locally (`/wow-api` skill). Treat remembered Retail/Classic knowledge as a hypothesis to verify.
+- **Common traps** (each cost an iteration):
+  - Character names are **"Name Surname"** (space separator, no realm; `reference/forever-vs-mainline.md`), not `Name-Realm`.
+  - There are two AH houses on our side: Horde Normal **114** and Blackwater **117**.
+  - Read `reference/pitfalls.md` before touching a Blizzard system.
+
+## Addons
+| Addon | What | Data from the private pipeline |
+|---|---|---|
+| Wuwei | AH cockpit: plan keys, ledger (SavedVariables), carry list, mailbox hand-off, steals, camp log | `Data/Plan.lua` (incl. steals), `Prices.lua`, `Uses.lua`, `Carry.lua` |
+| Appraiser | values everything carried; bag triage | `Data/Values.lua`, `Carry.lua` |
+| Athanor | profession skill-up planner from AH prices | `Data/Ladder.lua` |
+| StraightHook | fishing helper with catch values | `Data/Prices.lua` |
+| Augur | tooltips at the cursor | none |
+| Orrery | minimap menu and options hub for all our addons (ADR 0003) | none |
+| Headcount | census seeds (names stay in SavedVariables) | none |
+| ItemDataExport | dev tool: client item truth → collector dims | none (`Builtin.lua`, `Pairs.lua` are hand-written) |
+| Helm · Drift · QuestTrackerSort | gamepad layer · movable windows · tracker sort | none |
+
+**Generated data:**
+- The `Data/*.lua` files listed in that column are **generated** by the private sibling repo `../wowf-ah-analysis`, hourly on a home server, and pulled to this checkout at :55. Don't hand-edit them.
+- `Carry.lua` comes from the owner's curated list and is never overwritten by the hourly pull.
+- How the private stack fits together: `../wowf-ah-analysis/docs/SYSTEM.md`. It exists only on this Mac. **Never copy its contents, prices, strategy or character names into this public repo.**
 
 ## Layout
 ```
@@ -39,6 +61,8 @@ In-game dev loop: edit → `/reload`. Use `/dump expr`, `/etrace` (event trace),
 7. **Knowledge hygiene.** New facts go into `reference/` with a confidence tag ([SRC]/[WIKI]/[NEWS]/[INFER]/[TODO-INGAME]). A mistake that cost more than one iteration gets an entry in `reference/pitfalls.md`. Use the `/wow-kb-update` skill.
 8. **Don't commit** `reference/upstream/` or `reference/generated/` (Blizzard code; regenerable). The repo is **public** (GPL-3.0): no secrets.
 9. **Releases:** literal semver in `## Version`, a matching `CHANGELOG.md` section, then `scripts/release-addon.sh <Name>` (ADR 0002).
+10. **Never write protected player state** (action bars, key bindings, CVars, macros) unless the spec has a decision saying so. List every piece of player state a feature writes in its spec (pitfall P-021: an edit mode wrecked real bars).
+11. **No character names** in code, tests, docs, commits or exports. Tests use placeholder tokens. SavedVariables may hold names typed by the player (e.g. `WuweiDB.partners`); they are never exported. Scan diffs before every commit.
 
 ## Lua conventions
 Lua 5.1 dialect (WoW). `local` everything, upvalue hot globals at file top, tabs or 2-space indent consistently per addon, `ns.L` for user-facing strings, Blizzard `GlobalStrings` before custom strings. Mixins (`CreateFromMixins`) over ad-hoc OOP, matching FrameXML style.

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0
+- Settings in the **Orrery** minimap menu (SPEC D-010): Sort by (Distance/Level), Re-check distance every (30s/1m/2m/5m), Re-sort now, Print status. Each runs the same code as the matching `/qts` command, so the combat lock and chat lines are identical. Without Orrery nothing changes.
+
 ## 1.0.0
 - First release for WoW: Forever (Interface 16001).
 - Sorts the Quests tracker by **distance** (closest first, level tiebreak) or **level** (lowest first, distance tiebreak).

@@ -50,17 +50,11 @@ local function Usage()
   Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · view route|profit|cooldowns · cd · cd forget NAME · debug"])
 end
 
-EventUtil.ContinueOnAddOnLoaded(addonName, function()
-  InitDB()
-  if ns.Scan then ns.Scan.Init() end
-  if ns.Panel then ns.Panel.Init() end
-end)
 
-SLASH_ATHANOR1 = "/athanor"
-SlashCmdList.ATHANOR = function(msg)
+-- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
+local function Do(cmd, arg)
   local db = ns.db
-  if not db then return end
-  local cmd, arg = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
+  arg = arg or ""
   local state = ns.Scan and ns.Scan.State()
   if cmd == "" then
     db.shown = not db.shown
@@ -97,6 +91,47 @@ SlashCmdList.ATHANOR = function(msg)
   if ns.Panel then ns.Panel.Refresh() end
 end
 
+SLASH_ATHANOR1 = "/athanor"
+SlashCmdList.ATHANOR = function(msg)
+  if not ns.db then return end
+  Do((msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$"))
+end
+
+-- Orrery's menu (repo ADR 0003): every row runs the same Do() as the slash command.
+local function OrreryOptions()
+  local db = ns.db
+  return {
+    { type = "toggle", label = L["Panel"], get = function() return db.shown end,
+      set = function(v) if db.shown ~= v then Do("") end end, -- the bare command toggles
+      tip = L["The route panel beside the profession window."] },
+    { type = "choice", label = L["View"], get = function() return db.view end, set = function(v) Do("view", v) end,
+      values = { { "route", L["Route"] }, { "profit", L["Profit"] }, { "cooldowns", L["Cooldowns"] } } },
+    { type = "choice", label = L["Buying at"],
+      get = function() return db.house == 114 and "horde" or db.house == 117 and "blackwater" or "both" end,
+      set = function(v) Do("house", v) end,
+      values = { { "both", L["both houses"] }, { "horde", L["Horde"] }, { "blackwater", L["Blackwater"] } } },
+    { type = "toggle", label = L["Plan with trainer recipes"], get = function() return db.includeTrainer end,
+      set = function(v) Do("trainer", v and "on" or "off") end,
+      tip = L["Off plans with the recipes you already know."] },
+    { type = "action", label = L["Plan to your skill cap"], run = function() Do("target", "cap") end,
+      tip = L["For the profession on screen."] },
+    { type = "action", label = L["Print cooldowns"], run = function() Do("cd") end },
+  }
+end
+
+function ns.RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("") end })
+end
+
 function Athanor_OnCompartmentClick()
   SlashCmdList.ATHANOR("")
 end
+
+-- Last, so ns.RegisterOrrery exists when the load callback runs.
+EventUtil.ContinueOnAddOnLoaded(addonName, function()
+  InitDB()
+  if ns.Scan then ns.Scan.Init() end
+  if ns.Panel then ns.Panel.Init() end
+  ns.RegisterOrrery()
+end)

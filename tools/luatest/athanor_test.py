@@ -52,6 +52,8 @@ selfLoaded = {}  -- our ADDON_LOADED fires after every file of the addon has run
 EventUtil = { ContinueOnAddOnLoaded = function(name, fn)
   if name == "Blizzard_Professions" then loadedCallbacks[#loadedCallbacks+1] = fn else selfLoaded[#selfLoaded+1] = fn end end }
 function fireSelfLoaded() for _, fn in ipairs(selfLoaded) do fn() end selfLoaded = {} end
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 bags = {}
 C_Item = { GetItemCount = function(id) return bags[id] or 0 end, GetItemNameByID = function() return nil end }
 -- profession state
@@ -806,6 +808,43 @@ def printed_last(g):
     return g.printed[len(g.printed)]
 
 
+def test_orrery_menu_runs_the_slash_paths():
+    rt, ns, g = boot()
+    regs = list(g.REG.values())
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Athanor"
+    opts = {o.label: o for o in regs[0].spec.options.values()}
+    assert list(opts) == ["Panel", "View", "Buying at", "Plan with trainer recipes", "Plan to your skill cap",
+                          "Print cooldowns"], list(opts)
+    db = ns.db
+    assert opts["Panel"].get() is True and opts["View"].get() == "route" and opts["Buying at"].get() == "both"
+    opts["Panel"].set(False)
+    assert db.shown is False and printed_last(g).endswith("panel off")      # same line as bare /athanor
+    opts["Panel"].set(False)
+    assert db.shown is False                                                # set is absolute, not a toggle
+    opts["Panel"].set(True)
+    assert db.shown is True and printed_last(g).endswith("panel on")
+    opts["View"].set("profit")
+    assert db.view == "profit"
+    opts["Buying at"].set("blackwater")
+    assert db.house == 117 and "Blackwater" in printed_last(g) and opts["Buying at"].get() == "blackwater"
+    opts["Buying at"].set("horde")
+    assert db.house == 114 and opts["Buying at"].get() == "horde"
+    opts["Plan with trainer recipes"].set(False)
+    assert db.includeTrainer is False and "known recipes only" in printed_last(g)
+    opts["Plan with trainer recipes"].set(True)
+    assert db.includeTrainer is True and "with trainer recipes" in printed_last(g)
+    g.recipes = rt.eval("{ [7418] = { learned = true } }")
+    db.target[333] = 30
+    opts["Plan to your skill cap"].run()
+    assert db.target[333] is None and "your cap" in printed_last(g)
+    n = len(g.printed)
+    opts["Print cooldowns"].run()
+    assert len(g.printed) > n                                               # cd prints even with nothing recorded
+    n = len(g.printed)
+    regs[0].spec.open()                                                     # = the compartment click
+    assert db.shown is False and len(g.printed) == n + 1
+
+
 def test_generated_ladder_smoke():
     path = ROOT / "Data" / "Ladder.lua"
     if not path.exists():
@@ -871,6 +910,7 @@ def main():
     test_shopping_list_contract()
     test_shopping_list_end_to_end_through_wuwei_shop()
     test_panel_views_and_shopping_write()
+    test_orrery_menu_runs_the_slash_paths()
     test_generated_ladder_smoke()
     print("Athanor harness: OK")
 

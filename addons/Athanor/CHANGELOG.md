@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.0
+- Settings in the Orrery minimap menu when Orrery is installed (SPEC D-013); the slash command works as before.
+
 ## 0.2.0
 - **Three views.** The panel now has Route, Profit and Cooldowns buttons (also `/athanor view route|profit|cooldowns`). It remembers the last one you picked.
 - **Profit** lists the recipes you know whose product sells for more than its materials, best first by expected profit per day. Each line shows the profit per craft, the profit per day with how many crafts that takes, every place it sells (auction houses first, then vendor or disenchant), and where each material is cheapest. **Open** selects the recipe. Athanor picks the number of crafts a day that earns the most: it counts only your share of what each auction house buys in a day, what the materials listed right now can cover, and the recipe's cooldown, and stops at 100 a day ("100+ crafts"). Enchants aren't listed (they make no item). Items that bind when picked up can't be sold on the auction house; they're valued at the vendor or disenchant price instead.

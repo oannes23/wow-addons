@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Helm
+## Notes: Controller play on the normal UI: your action bars mapped to gamepad buttons with trigger layers, shoulder targeting, and a light button legend.
+## Author: oannes23
+## Version: 0.2.0
+## IconTexture: Interface\Icons\INV_Misc_QuestionMark
+## SavedVariables: HelmDB
+## SavedVariablesPerCharacter: HelmCharDB
+## OptionalDeps: Orrery
+## AddonCompartmentFunc: Helm_OnCompartmentClick
+
+Locales\enUS.lua
+Map.lua
+Legend.lua
+Edit.lua
+Core.lua

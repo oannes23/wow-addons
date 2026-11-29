@@ -59,8 +59,9 @@ local function ItemName(id)
 end
 
 Panel.MAX_ROWS = MAX_ROWS
-Panel.MODES = { "steals", "markets", "plays", "shop" }
-local MODE_LABEL = { steals = L["Steals"], markets = L["Markets"], plays = L["Plays"], shop = L["Shop"] }
+Panel.ItemName = ItemName
+Panel.MODES = { "steals", "markets", "plays", "shop", "snipes" }
+local MODE_LABEL = { steals = L["Steals"], markets = L["Markets"], plays = L["Plays"], shop = L["Shop"], snipes = L["Snipes"] }
 local drill -- markets: the open sector key, or nil for the overview
 
 -- Current mode (D-058): steals | markets | plays | shop (D-062), remembered in WuweiDB.panelMode (default steals).
@@ -129,6 +130,7 @@ end
 function Panel.BuildRows(house, mode)
   mode = mode or Panel.Mode()
   if mode == "steals" then return Panel.StealRows(MAX_ROWS) end
+  if mode == "snipes" then return ns.Snipes.Rows(house, MAX_ROWS) end -- D-094
   if mode == "markets" or mode == "shop" then
     local rows
     if mode == "shop" then rows = ns.Shop and ns.Shop.Rows(house, MAX_ROWS) or {} -- Athanor's list (D-062)
@@ -258,10 +260,39 @@ local function MakeRow(parent, i)
   row.button:SetPoint("RIGHT", row, "RIGHT", 0, 0)
   row.button:SetText(L["Search"])
   row.button:SetScript("OnClick", function()
+    if row.snipeID then return ns.Snipes.Pick(row.snipeID) end -- D-094: sets the snipe target; no search from this tab
     if row.sector then return Panel.OpenSector(row.sector) end
     if not row.itemID then return end
     if row.steal then Panel.Search(row.itemID, row.steal.key, row.steal.price) else Panel.Search(row.itemID, nil, row.price) end
   end)
+  -- D-094: highlight for the current snipe target, and up to ten icon buttons for a material line
+  row.hl = row:CreateTexture(nil, "BACKGROUND")
+  row.hl:SetAllPoints()
+  row.hl:SetColorTexture(1, 0.82, 0, 0.18)
+  row.hl:Hide()
+  row.icons = {}
+  for k = 1, ns.Snipes.MAX_MATS do
+    local b = CreateFrame("Button", nil, row)
+    b:SetSize(22, 22)
+    b:SetPoint("LEFT", row, "LEFT", 64 + (k - 1) * 26, 0)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints()
+    b.hl = b:CreateTexture(nil, "OVERLAY") -- the target's border (a gold frame behind the icon)
+    b.hl:SetAllPoints()
+    b.hl:SetColorTexture(1, 0.82, 0, 0.9)
+    b.hl:Hide()
+    b:SetScript("OnClick", function() ns.Snipes.Pick(b.itemID) end)
+    b:SetScript("OnEnter", function()
+      if _G.GameTooltip and b.itemID then
+        GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+        ns.Snipes.Tooltip(GameTooltip, b.itemID)
+        GameTooltip:Show()
+      end
+    end)
+    b:SetScript("OnLeave", function() if _G.GameTooltip then GameTooltip:Hide() end end)
+    b:Hide()
+    row.icons[k] = b
+  end
   return row
 end
 
@@ -323,6 +354,7 @@ local function EmptyText(mode, house)
   end
   if mode == "markets" then return "" end -- the status line explains a missing block
   if mode == "shop" then return ns.Shop and ns.Shop.EmptyText(house) or "" end
+  if mode == "snipes" then return ns.Snipes.EmptyText() end
   return L["No plays for this house in the current plan."]
 end
 
@@ -344,6 +376,8 @@ function Panel.Refresh()
     if drill then action = L["Back"] end
   elseif mode == "shop" then
     status = ns.Shop and house and ns.Shop.StatusText(house, nil, MAX_ROWS) or ""
+  elseif mode == "snipes" then
+    status = house and ns.Snipes.StatusText() or ""
   end
   f.steals:SetText(status)
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end
@@ -355,7 +389,24 @@ function Panel.Refresh()
     local row, d = f.rows[i], rows[i]
     if d then
       row.itemID, row.steal, row.sector, row.price = d.id, d.steal, d.sector, d.price
-      if d.label then
+      row.snipeID = d.snipeID
+      if d.selected then row.hl:Show() else row.hl:Hide() end
+      for k, b in ipairs(row.icons) do
+        local m = d.mats and d.mats[k]
+        if m then
+          b.itemID = m.id
+          b.icon:SetTexture(m.icon)
+          if m.selected then b.hl:Show() else b.hl:Hide() end
+          b:Show()
+        else b.itemID = nil b:Hide() end
+      end
+      if d.mats then
+        row.signal:SetText(d.signal)
+        row.name:SetText("")
+        row.rule:SetText("")
+        row.gain:SetText("")
+        row.button:Hide()
+      elseif d.label then
         row.signal:SetText("")
         row.name:SetText("|cffffd200" .. d.name .. "|r")
         row.rule:SetText("")
@@ -364,6 +415,7 @@ function Panel.Refresh()
       else
         row.signal:SetText(d.signalRaw and d.signal or ns.Plan.Colorize(d.signal, d.signal))
         row.name:SetText(d.name or "")
+        row.rule:SetWidth(d.snipeID and 300 or 250) -- D-094: a snipe row's rule runs under the (blank) gain column
         row.rule:SetText(d.rule or "")
         row.gain:SetText(d.gainText or "")
         row.button:SetText(d.button or L["Search"])
@@ -371,7 +423,9 @@ function Panel.Refresh()
       end
       row:Show()
     else
-      row.itemID, row.steal, row.sector, row.price = nil, nil, nil, nil
+      row.itemID, row.steal, row.sector, row.price, row.snipeID = nil, nil, nil, nil, nil
+      row.hl:Hide()
+      for _, b in ipairs(row.icons) do b.itemID = nil b:Hide() end
       row:Hide()
     end
   end

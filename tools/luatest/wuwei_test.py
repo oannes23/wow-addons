@@ -80,7 +80,7 @@ loadReq = {}
 C_Item = { GetItemNameByID = function(id) return NAMES[id] end, RequestLoadItemDataByID = function(id) loadReq[#loadReq+1] = id end }
 """
 
-TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "SnipeLog.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
+TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Data/Snipes.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "SnipeLog.lua", "Snipes.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
 
 
 def toc_files():
@@ -92,7 +92,7 @@ def strip_colors(s: str) -> str:
     return re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", s)
 
 
-GENERATED = ("Data/Plan.lua", "Data/Prices.lua", "Data/Uses.lua", "Data/Carry.lua")  # private pipeline output, gitignored; the client tolerates their absence
+GENERATED = ("Data/Plan.lua", "Data/Prices.lua", "Data/Uses.lua", "Data/Carry.lua", "Data/Snipes.lua")  # private pipeline output, gitignored; the client tolerates their absence
 
 
 def boot(use_generated_plan: bool = False, extra: str = "", use_generated_prices: bool = False):
@@ -108,7 +108,7 @@ def boot(use_generated_plan: bool = False, extra: str = "", use_generated_prices
     for f in files:
         p = ROOT / f
         if (f == "Data/Plan.lua" and not use_generated_plan) or (f in ("Data/Prices.lua", "Data/Uses.lua") and not use_generated_prices) \
-                or f == "Data/Carry.lua":  # the carry list (D-073) is per-plan private data; wuwei_carry_test fabricates one
+                or f in ("Data/Carry.lua", "Data/Snipes.lua"):  # the carry list (D-073) is per-plan private data; wuwei_carry_test fabricates one
             continue
         if not p.exists():
             assert f in GENERATED, f"missing {f}"

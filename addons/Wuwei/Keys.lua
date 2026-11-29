@@ -595,10 +595,20 @@ function Keys.SnipeReset()
     "idle", nil, nil, nil, nil, nil, nil, nil, nil
 end
 
+-- D-094: the wall (the snipe judge's reference price) for an item whose commodity book is already loaded, else nil.
+-- Reads the cached results only: no search.
+function Keys.KnownWall(id)
+  local ok, results = pcall(SnipeResults, id)
+  if not (ok and type(results) == "table" and #results > 0) then return nil end
+  local j = Keys.SnipeJudge(results, { cut = 0.05 })
+  return j and j.wall or nil
+end
+
 function Keys.SnipeSet(id, fixed)
   Keys.SnipeReset()
   if SN.id ~= id then ns.SnipeLog.Close() end -- D-092: a change of item (or snipe off) ends the session
   SN.id, SN.fixed = id, fixed
+  if ns.Panel and ns.Panel.Refresh then ns.Panel.Refresh() end -- D-094: the Snipes tab highlights the target
 end
 
 -- "1s60" (1s 60c), "2g50" (2g 50s), "1s 56c", "2g", "156" (copper) -> copper, or nil. Trailing digits without a

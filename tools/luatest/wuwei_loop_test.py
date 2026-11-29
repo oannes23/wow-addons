@@ -630,8 +630,194 @@ def test_snipe_log_report_lines():
 
 
 
+# ---- D-094 Snipes tab -----------------------------------------------------------------------------------------------
+SNIPES_EXTRA = r"""
+ICONS = { [4304] = 136235, [4338] = 132911, [3357] = 134187 }
+C_Item.GetItemIconByID = function(id) return ICONS[id] end
+C_Item.GetItemQualityByID = function(id) return 2 end
+tipLines = {}
+GameTooltip = { SetOwner = function() tipLines = {} end, AddLine = function(self, s) tipLines[#tipLines + 1] = s end,
+  Show = function() end, Hide = function() end }
+"""
+
+SNIPES_FIXTURE = r"""
+return function(ns)
+  ns.SNIPES = { generated = "2026-11-09T06:00:00Z",
+    vendor = {
+      [114] = {
+        { id = 4304, vendor = 12000, hits = 9, units = 120, gain = 4800, share = 0.38, last = "2026-11-09T05:42:00Z", perDay = 17 },
+        { id = 4338, vendor = 800, hits = 3, units = 40, gain = 800, share = 0.1, last = 1794210120 - 7200, perDay = 5 },
+        { id = -1, vendor = 5 },                       -- BAD: id
+        { id = 5, vendor = 0 },                        -- BAD: no vendor price
+        "junk",                                        -- BAD
+        { id = 2589, vendor = 300, units = 0, gain = 10, share = 7 },   -- ok row: no per-unit gain, share over 1 dropped
+      },
+      [117] = { { id = 2772, vendor = 500, hits = 1, units = 10, gain = 300, share = 0.5, last = "2026-11-09T07:00:00Z", perDay = 2 } },
+    },
+    mats = {
+      [114] = {
+        { cat = "herb", ids = { 3357, 8153, "x", -4 } },
+        { cat = "ore", ids = { 2772 } },
+        { cat = 5, ids = { 1 } },                      -- BAD: cat
+        { cat = "cloth", ids = {} },                   -- BAD: nothing usable
+      },
+      [117] = { { cat = "leather", ids = { 4304 } } },
+    },
+  }
+end
+"""
+
+
+def snboot(role=None, data=True):
+    rt, ns, g = boot(extra=SNIPES_EXTRA, role=role)
+    if data:
+        rt.execute(SNIPES_FIXTURE)(ns)
+    g.WuweiDB.panelMode = "snipes"
+    ns.Panel.SetMode("snipes")
+    return rt, ns, g
+
+
+def prow(ns):
+    return [r for r in ns.Panel.frame.rows.values() if r.shown]
+
+
+def test_snipes_mode_and_rows():
+    rt, ns, g = snboot()
+    assert "snipes" in list(ns.Panel.MODES.values()) and g.WuweiDB.panelMode == "snipes"
+    f = ns.Panel.frame
+    assert "[Snipes]" in [strip(b.label) for b in f.tabs.values()]
+    ns.Panel.SetMode("plays")                                                                   # switching away and back
+    assert g.WuweiDB.panelMode == "plays"
+    ns.Panel.SetMode("snipes")
+    rows = prow(ns)
+    assert strip(rows[0].name.text) == "Vendor profit"
+    r = rows[1]
+    assert "Thick Leather" in strip(r.name.text) and "|T136235:14|t" in r.name.text, r.name.text
+    rule = strip(r.rule.text)
+    assert rule == "vendor 1g 20s · +40c/u · under vendor 38% of hrs · 120 u/7d · last 2h ago", rule
+    assert "Mageweave Cloth" in strip(rows[2].name.text) and "last 2h ago" in strip(rows[2].rule.text)
+    assert "Linen Cloth" in strip(rows[3].name.text) and strip(rows[3].rule.text) == "vendor 3s · 0 u/7d", strip(rows[3].rule.text)  # bad rows gone
+    assert strip(rows[4].name.text) == "Materials"
+    herb, ore = rows[5], rows[6]
+    assert strip(herb.signal.text) == "Herb" and strip(ore.signal.text) == "Ore" and len(rows) == 7
+    assert [b.itemID for b in herb.icons.values() if b.shown] == [3357, 8153]                   # bad ids dropped
+    assert [b.itemID for b in ore.icons.values() if b.shown] == [2772]
+    assert not herb.button.shown
+    assert "data 1h old" in strip(f.steals.text) and "snipe target" in strip(f.steals.text)      # age in the freshness style
+    assert not [r for r in prow(ns) if r.icons[10].shown]
+
+
+def test_snipes_click_sets_target_without_search():
+    rt, ns, g = snboot()
+    sent, calls = len(list(g.sent.values())), len(list(g.ahCalls.values()))
+    n = len(g.printed)
+    prow(ns)[1].button.scripts.OnClick()                                                        # vendor row
+    SN = ns.Keys.snipe
+    assert SN.id == 4304 and SN.fixed is None and SN.phase == "idle"
+    assert "snipe target: Thick Leather" in say(g, n)
+    assert prow(ns)[1].hl.shown and not prow(ns)[2].hl.shown, "the row highlights"
+    assert "SNIPE Thick Leather" in strip(g.WuweiKeysFrame.head.text)
+    herb = prow(ns)[5]
+    herb.icons[2].scripts.OnClick()                                                              # a material button
+    assert SN.id == 8153
+    herb = prow(ns)[5]
+    assert herb.icons[2].hl.shown and not herb.icons[1].hl.shown and not prow(ns)[1].hl.shown, "the highlight follows the target"
+    n = len(g.printed)
+    herb.icons[2].scripts.OnClick()                                                              # same target: nothing happens
+    assert SN.id == 8153 and say(g, n) == ""
+    # the slash changes the target too: the tab follows
+    g.SlashCmdList["WUWEI"]("snipe 4338")
+    assert prow(ns)[2].hl.shown and not prow(ns)[5].icons[2].hl.shown
+    # a hand-set price is dropped by a click (the vendor floor applies)
+    g.SlashCmdList["WUWEI"]("snipe 4338 1s")
+    assert SN.fixed == 100
+    prow(ns)[2].button.scripts.OnClick()
+    assert SN.id == 4338 and SN.fixed is None
+    # nothing was searched or bought from the tab
+    assert len(list(g.sent.values())) == sent and len(list(g.ahCalls.values())) == calls
+    spress(g)                                                                                    # the snipe key refreshes, as today
+    assert len(list(g.sent.values())) == sent + 1
+
+
+def test_snipes_click_refused_with_a_quote_in_flight():
+    rt, ns, g = snboot()
+    g.SlashCmdList["WUWEI"]("snipe 4306")
+    rt.execute("LISTINGS[4306] = { { 60, 700 }, { 2000, 1000 } }")
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)
+    assert ns.Keys.snipe.phase == "quoting"
+    n = len(g.printed)
+    prow(ns)[1].button.scripts.OnClick()
+    assert ns.Keys.snipe.id == 4306 and "in progress" in say(g, n)
+
+
+def test_snipes_tooltip_wall_only_when_known():
+    rt, ns, g = snboot()
+    herb = prow(ns)[5]
+    herb.icons[1].scripts.OnEnter(herb.icons[1])                                                 # 3357 has a loaded book (keys mock)
+    assert strip(g.tipLines[1]) == "Liferoot" and strip(g.tipLines[2]) == "wall 50s", list(g.tipLines.values())
+    herb.icons[2].scripts.OnEnter(herb.icons[2])                                                 # 8153: no book loaded
+    assert list(g.tipLines.values()) == ["item 8153"] or len(list(g.tipLines.values())) == 1
+    herb.icons[2].scripts.OnLeave(herb.icons[2])
+
+
+def test_snipes_house_switching():
+    rt, ns, g = snboot()
+    assert "Thick Leather" in strip(prow(ns)[1].name.text)
+    g.zone, g.subzone = "Gadgetzan", ""
+    ns.House.ResetProbe()
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    assert "Iron Ore" in strip(rows[1].name.text) and strip(rows[1].rule.text).startswith("vendor 5s")
+    assert strip(rows[3].signal.text) == "Leather" and rows[3].icons[1].itemID == 4304 and len(rows) == 4
+    ns.House.Set("111")                                                                          # a house with no lists
+    ns.Panel.Refresh()
+    assert not prow(ns) and "No snipe candidates yet (Data/Snipes.lua)" in ns.Panel.frame.empty.text
+    ns.House.Set("auto")
+
+
+def test_snipes_absent_and_malformed_data():
+    rt, ns, g = snboot(data=False)                                                               # no Data/Snipes.lua at all
+    assert ns.SNIPES is None and not prow(ns)
+    assert "No snipe candidates yet (Data/Snipes.lua)" in ns.Panel.frame.empty.text
+    assert "age unknown" in strip(ns.Panel.frame.steals.text)
+    for blob in ("5", '"x"', "{}", "{ vendor = 5, mats = 'x' }", "{ vendor = { [114] = 3 }, mats = { [114] = { 4, 'a' } } }",
+                 "{ generated = 7, vendor = { [114] = { { id = 1.5, vendor = 3 }, { id = 7, vendor = 'x' } } } }"):
+        rt.execute("local ns = ... ns.SNIPES = %s" % blob, ns)
+        ns.Panel.Refresh()
+        assert not prow(ns), blob
+        assert len(list(ns.Snipes.Vendor(114).values())) == 0 and len(list(ns.Snipes.Mats(114).values())) == 0
+    rt.execute("local ns = ... ns.SNIPES = nil", ns)
+    ns.Panel.Refresh()
+
+
+def test_snipes_caps_and_row_budget():
+    rt, ns, g = snboot()
+    rt.execute("""local ns = ...
+      local v, m = {}, {}
+      for i = 1, 40 do v[i] = { id = 1000 + i, vendor = 100 } end
+      for i = 1, 4 do m[i] = { cat = "c" .. i, ids = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 } } end
+      ns.SNIPES = { generated = "2026-11-09T06:00:00Z", vendor = { [114] = v }, mats = { [114] = m } }""", ns)
+    assert len(list(ns.Snipes.Vendor(114).values())) == 25
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    assert len(rows) == 20, len(rows)                                                           # the panel's 20 rows
+    assert len([r for r in rows if r.icons[1].shown]) == 4                                      # all four material lines kept whole
+    assert all(len([b for b in r.icons.values() if b.shown]) == 10 for r in rows if r.icons[1].shown)
+
+
+def test_snipes_on_a_play_character_and_no_ah_source():
+    rt, ns, g = snboot(role="other")
+    assert prow(ns) and not ns.Role.Trading()
+    prow(ns)[1].button.scripts.OnClick()
+    assert ns.Keys.snipe.id == 4304                                                              # snipe is not role-gated
+    src = (ROOT / "Snipes.lua").read_text()
+    code = "\n".join(l.split("--", 1)[0] for l in src.splitlines())
+    assert not re.search(r"SendSearchQuery|SendBrowseQuery|QueryItem|SelectBrowseResult|Panel\.Search|SearchForItemKeys|C_AuctionHouse", code)
+
+
+
 def test_no_forbidden_calls_in_new_files():
-    for name in ("Proposals.lua", "Repost.lua", "Sync.lua", "Suggest.lua", "SnipeLog.lua"):
+    for name in ("Proposals.lua", "Repost.lua", "Sync.lua", "Suggest.lua", "SnipeLog.lua", "Snipes.lua"):
         for n, line in enumerate((ROOT / name).read_text().splitlines(), 1):
             code = line.split("--", 1)[0]
             assert not re.search(r"CancelAuction|PostItem|PostCommodity|PlaceBid|ConfirmPost|StartCommoditiesPurchase|SendMail", code), \

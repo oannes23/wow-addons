@@ -14,6 +14,7 @@ Data\Plan.lua
 Data\Prices.lua
 Data\Carry.lua
 Data\Uses.lua
+Data\Snipes.lua
 Plan.lua
 Role.lua
 House.lua
@@ -30,6 +31,7 @@ Proposals.lua
 Repost.lua
 Sync.lua
 SnipeLog.lua
+Snipes.lua
 Tooltip.lua
 Markets.lua
 Shop.lua

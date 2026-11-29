@@ -383,7 +383,9 @@ function Ledger.OnOwnedUpdated()
       rec = { itemID = g.itemID, qty = qty, unit = unit and Round(unit), house = house, by = me }
       owned[id] = rec
       if st.baselineBy[me] and rec.itemID then
-        Ledger.Add("post", rec.itemID, qty, rec.unit, "OWNED_AUCTIONS_UPDATED", { auctionID = id, inferred = true })
+        local est = live and Ledger.EstimateDeposit(rec.itemID, qty, live.timeLeftSeconds) or nil -- D-093
+        Ledger.Add("post", rec.itemID, qty, rec.unit, "OWNED_AUCTIONS_UPDATED",
+          { auctionID = id, inferred = true, deposit = est, depEst = est and true or nil })
       end
     end
     if not rec.by then rec.by = me end -- listed as mine: claim a pre-D-083 record
@@ -498,8 +500,11 @@ function H.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
     { total = b.buyout, auctionID = auctionID })
 end
 
+Ledger.PENDING_TTL = 120 -- s: a StartPost that never produced an AUCTION_HOUSE_AUCTION_CREATED (refused, or never confirmed)
+
 function H.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
   local p = pendingPost
+  if p and p.at and GetTime() - p.at > Ledger.PENDING_TTL then p, pendingPost = nil, nil end
   local owned = State().owned
   if p then
     local qty = p.isCommodity and p.qty or 1 -- non-commodity: Blizzard's "quantity" is the number of auctions
@@ -562,15 +567,55 @@ function Ledger.Hook()
     itemBuys[auctionID] = { itemID = info and info.itemKey and info.itemKey.itemID, qty = info and info.quantity or 1,
       buyout = buyout }
   end)
-  -- Called by Blizzard only after PostCommodity/PostItem succeeded: (self, item, duration, quantity, ...).
+  -- D-093: hook StartPost (self, item, duration, quantity, ...), NOT CachePendingPost. Blizzard calls CachePendingPost
+  -- only when PostCommodity/PostItem returned needsConfirmation = true (a warning dialog is pending); a normal post
+  -- returns false and goes straight to ClearPost (Blizzard_AuctionHouse*SellFrame.lua StartPost), so a hook on
+  -- CachePendingPost never fired on a plain post: every post was inferred, with no deposit (pitfall P-023). StartPost
+  -- always runs; its post-hook sees the arguments but the frame is already cleared, so the deposit is computed from them.
   for _, key in ipairs({ "CommoditiesSellFrame", "ItemSellFrame" }) do
     local f = ahf[key]
-    SafeHook(f, "CachePendingPost", function(frame, item, _, qty, a, b)
+    SafeHook(f, "StartPost", function(frame, item, duration, qty, a, b)
       local isCommodity = key == "CommoditiesSellFrame"
       pendingPost = { itemID = C_Item.GetItemID(item), qty = qty, unit = isCommodity and a or (b or a),
-        isCommodity = isCommodity, left = qty, deposit = Ledger.ReadDeposit(frame) }
+        isCommodity = isCommodity, left = qty, at = GetTime(),
+        deposit = Ledger.PostDeposit(isCommodity, item, duration, qty) or Ledger.ReadDeposit(frame) }
     end)
   end
+end
+
+local function CleanCopper(d)
+  if d == nil or (issecretvalue and issecretvalue(d)) or type(d) ~= "number" or d < 0 or d ~= d then return nil end
+  return Round(d)
+end
+
+-- D-093: the deposit for a post, from the post's own arguments (the client quote the sell frame shows):
+-- CalculateCommodityDeposit(itemID, duration luaIndex, quantity) / CalculateItemDeposit(ItemLocation, duration, quantity).
+function Ledger.PostDeposit(isCommodity, item, duration, qty)
+  local AH = C_AuctionHouse
+  if not AH then return nil end
+  local ok, d
+  if isCommodity then
+    if not AH.CalculateCommodityDeposit then return nil end
+    ok, d = pcall(AH.CalculateCommodityDeposit, C_Item.GetItemID(item), duration, qty)
+  else
+    if not AH.CalculateItemDeposit then return nil end
+    ok, d = pcall(AH.CalculateItemDeposit, item, duration, qty)
+  end
+  return ok and CleanCopper(d) or nil
+end
+
+-- D-093: a post seen only in the owned list has no duration. Estimate it from the time left (durations are 2/8/24 h,
+-- duration index 1/2/3; the list is read soon after the post, so the time left is nearly the full duration) and mark
+-- the deposit estimated. Commodities only: an item needs the ItemLocation it was posted from. nil when unknowable.
+function Ledger.EstimateDeposit(itemID, qty, timeLeft)
+  local AH = C_AuctionHouse
+  if not (AH and AH.CalculateCommodityDeposit and AH.GetItemKeyInfo and AH.MakeItemKey) then return nil end
+  if type(timeLeft) ~= "number" or timeLeft <= 0 or (issecretvalue and issecretvalue(timeLeft)) then return nil end
+  local okk, info = pcall(function() return AH.GetItemKeyInfo(AH.MakeItemKey(itemID)) end)
+  if not (okk and type(info) == "table" and info.isCommodity) then return nil end
+  local idx = timeLeft <= 2 * 3600 and 1 or (timeLeft <= 8 * 3600 and 2 or 3)
+  local ok, d = pcall(AH.CalculateCommodityDeposit, itemID, idx, qty)
+  return ok and CleanCopper(d) or nil
 end
 
 -- D-085: the sell frame's deposit for the post Blizzard just started. Called from the CachePendingPost post-hook,

@@ -55,6 +55,7 @@ local function sellFrame(isCommodity)
   function f:GetQuantity() return self.qty end
   function f:UpdatePostState() self.updates = self.updates + 1 end
   function f:CachePendingPost() end
+  function f:StartPost() self.item = nil end -- Blizzard's StartPost ends in ClearPost: the frame is empty by the time a post-hook runs
   if isCommodity then function f:GetUnitPrice() return self.price end
   else function f:GetPrice() return nil, self.price ~= 0 and self.price or nil end end
   return f
@@ -214,14 +215,14 @@ def test_ledger_events():
     assert (e.kind, e.itemID, e.qty, e.unit, e.total, e.auctionID, e.src) == \
         ("buy", 4304, 1, 5000, 5000, 777, "AUCTION_HOUSE_PURCHASE_COMPLETED")
 
-    # Post (commodity): details cached by Blizzard's CachePendingPost, recorded on AUCTION_HOUSE_AUCTION_CREATED
-    cf.CachePendingPost(cf, g.mkLoc(4338), 2, 30, 400)
+    # Post (commodity): details seen by the StartPost post-hook (D-093), recorded on AUCTION_HOUSE_AUCTION_CREATED
+    cf.StartPost(cf, g.mkLoc(4338), 2, 30, 400)
     g.fire("AUCTION_HOUSE_AUCTION_CREATED", 901)
     e = L()[3]
     assert (e.kind, e.itemID, e.qty, e.unit, e.auctionID, e.src) == ("post", 4338, 30, 400, 901, "AUCTION_HOUSE_AUCTION_CREATED")
     assert g.WuweiDB.ledgerState.owned[901].itemID == 4338
     # Post (item, multisell of 2 auctions): one entry per created auction, qty 1 each, buyout as the price
-    itf.CachePendingPost(itf, g.mkLoc(4304), 1, 2, None, 8000)
+    itf.StartPost(itf, g.mkLoc(4304), 1, 2, None, 8000)
     g.fire("AUCTION_HOUSE_AUCTION_CREATED", 910); g.fire("AUCTION_HOUSE_AUCTION_CREATED", 911)
     g.fire("AUCTION_HOUSE_AUCTION_CREATED", 912)                          # not ours: no context left
     assert [(x.kind, x.qty, x.unit, x.auctionID) for x in tail(3)] == [("post", 1, 8000, 910), ("post", 1, 8000, 911)]
@@ -246,7 +247,7 @@ def test_ledger_events():
     assert (e.kind, e.auctionID, e.inferred) == ("sold", 911, None) and len(L()) == n + 3
     snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); assert len(L()) == n + 3   # vanishing after status Sold: no second entry
     # Cancel via AUCTION_CANCELED (known from a post); unknown ids ignored
-    cf.CachePendingPost(cf, g.mkLoc(2589), 2, 100, 40); g.fire("AUCTION_HOUSE_AUCTION_CREATED", 950)
+    cf.StartPost(cf, g.mkLoc(2589), 2, 100, 40); g.fire("AUCTION_HOUSE_AUCTION_CREATED", 950)
     g.fire("AUCTION_CANCELED", 950); g.fire("AUCTION_CANCELED", 123)
     assert [x.kind for x in tail(n + 3)] == ["post"]                     # pending until the owned list confirms (D-047)
     snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")                        # 950 gone: cancel confirmed

@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.20.0
+- **Mailbox hand-off key** (SPEC D-086). On the Send Mail tab, Accept fills in your partner bank alt and attaches the next carry item routed to the other house, one per press. Skip passes over an item, and you click Send. Set the partner with `/wuwei partner <Name-Realm>`; it's stored per character and never exported. Hold lines (qty 0) are never offered.
+- **Every post records its deposit** (SPEC D-085), read from Blizzard's sell frame as the post goes through. A deposit lost to an expiry or cancel now counts against realized P&L. The since-epoch cash in `/wuwei ledger` pays deposits out and takes sale refunds back. Posts made before this version are named as having no recorded deposit, not guessed.
+
+## 0.19.0
+- **Trading epoch** (SPEC D-084). Real trading starts at 11-29 00:00Z with 150g of capital. `/wuwei ledger` adds a "since" line: spent, sales, cost of goods, realized P&L, mail proceeds and an estimated cash balance, all for the bank alts' book only. Earlier history stays as the bootstrap, so carried-in stock keeps its cost basis. The epoch comes from the pipeline; `/wuwei ledger epoch <capital>` resets it in game.
+- Mail invoices read on a bank alt are booked to the bank alts' book.
+
+## 0.18.1
+- **Several bank alts** (SPEC D-083).
+  - Each character's live auctions are tracked separately. Before this, an alt opening the AH would have marked the main's listings at that house as sold or expired. Your pre-0.18.1 listings stay with the first non-bank character that opens an AH: your main.
+  - Mail invoices are deduplicated per character. Identical sale mails on two characters both count.
+  - Carry buys count what any bank alt already bought since the line was set, not just what's in this character's bags. A buyer who mailed her goods to the poster isn't offered the same buy again.
+  - One trading book, cost basis, carry list and camp log stay shared across all bank alts.
+
+## 0.18.0
+- **Bank alt role** (SPEC D-081). Run `/wuwei role bank` on your trading character, or use the minimap menu checkbox. It's stored by character ID, never by name.
+  - The bank alt does the trading: the accept/skip key queue, the carry price verdict and fill, and the trading ledger.
+  - Every other character gets the taste: tooltip prices and verdicts, steal scans, the snipe key, the camp log, vendor alerts and post-box fees.
+  - With no bank alt set, every character does everything, as before.
+  - Ledger entries now carry a book (`bank`, `main`, or none). A main's buys and posts stay out of cost basis and P&L. Posts made before this release still count as trades when they settle.
+- **Carry list window** (SPEC D-082). Open it from the minimap menu (Wuwei's Open, or "Open carry list") or with `/wuwei list`, anywhere.
+  - Flip a line's route, edit buy ≤, quantity, ask and min, see how many you hold, remove lines, or add an item by dropping it on the add slot or typing its ID.
+  - Edits apply at once (keys, tooltips, verdict, Appraiser's `$$$`). The next `import-ledger` writes them into the plan, once.
+  - An edit also keeps the list fresh for another 36 h.
+
+## 0.17.1
+- **The key queue follows your bags** (SPEC D-080). At Blackwater, every default-route carry line used to queue as a sell whether you held it or not, so after posting you had to skip through all of them to reach the reverse buys.
+  - Sells now queue only while the item is in your bags, and come first; buys follow.
+  - A carry buy caps at what you still need (`qty` minus what you hold) and drops once you have it.
+  - Posting or buying re-checks the queue, so the banner moves on by itself. It never moves mid-purchase or while a quote is pending.
+  - The house is re-read 1.5 s after the AH opens, in case the deposit check resolved late.
+
+## 0.17.0
+- **Carry routes run both ways** (SPEC D-079). Each line of the carry list now names where you buy it and where you post it. The default is still Horde → Blackwater, so old lists work unchanged. Lines can also run Blackwater → Horde (pets, patterns and gear that Blackwater dumps cheap and Horde buys).
+  - At any AH the keys queue only what belongs there: buys for lines that start at this house, posts for lines that end here. The tooltip names the other side (`≤ 89s ×1 → Horde 1g 39s`).
+  - Posting at Horde uses the 5 % cut for the floor and net; Blackwater still uses 15 %. The listing verdict and price fill now work at whichever house is the line's destination, Horde included.
+
+## 0.16.0
+- **Crossroads camp log** (SPEC D-078). The Durotar Logistics camp outside the Crossroads offers an auctioneer, a mailbox or a bank each day, and its auctioneer opens Blackwater. Wuwei now records which:
+  - When you open a Blackwater AH outside Booty Bay, Gadgetzan or Everlook, it logs a camp auctioneer day and says `Crossroads camp: Blackwater auctioneer today` once per day.
+  - It also logs a mailbox or bank you open outside the capitals and Blackwater towns, with its position.
+  - `/wuwei camp ah|mail|bank` records what you saw when passing by; `/wuwei camp` lists the last week.
+  - `/wuwei camp probe` lists the map's points of interest, to test whether the camp shows up on the map from a distance.
+  - The analysis pipeline exports the log as `data/camp.csv`, for the market terminal's Blackwater charts.
+
+## 0.15.0
+- **VENDOR flag** (SPEC D-077). Any auction listed below what a vendor pays for the item gets flagged. That includes items not on the steals watchlist, and anything you browse yourself. It shows as a teal VENDOR row at the top of the Steals panel, with a chat line and a ping. Gear needs at least 10s of profit; stackables need at least 10 % of the vendor price per unit. Wuwei uses only the game's true vendor prices (ItemSparse), never the sometimes-wrong `GetItemInfo` value.
+- **The snipe never prices under vendor − 1c.** Units listed below the vendor price get bought even when the market looks inflated, or when you've set a lower snipe price by hand. The banner shows `(vendor)` and how many such units are listed.
+- **Post fill is on by default.** It's switched on once for everyone; `/wuwei post fill off` turns it off for good.
+
+## 0.14.1
+- **The carry price fill works on every item, not just the first after a `/reload`** (SPEC D-075). Blizzard writes its default price one coin box at a time, and Wuwei was filling in the middle of that write. Blizzard's silver and gold then landed over Wuwei's price. Wuwei was also judging the newly picked item on the previous item's listings. Now the fill runs just after Blizzard's write finishes, and only on the picked item's own listings. A price you type yourself is still left alone.
+- **The snipe price is realistic for vendor-heavy commodities** (SPEC D-076). The deposit is refunded when the item sells, so Wuwei now counts only the deposit you'd expect to lose, not the whole deposit. Silk Cloth's snipe price goes from 86c (under its 1s50c vendor price) to about 1s57.
+- **`/wuwei snipe <item> <price>`** sets the snipe price yourself, e.g. `/wuwei snipe [Silk Cloth] 1s60`.
+
+## 0.14.0
+- **Alliance prices on tooltips** (SPEC D-072). The price block gains an `Alliance (ref)` row, last, after the next `wowf-analysis export-addon`. It is evidence only: it is never the haul target, the best net or a stack value, because we don't trade there.
+- **Carry list** (SPEC D-073). The smuggle plan now ships as `Data/Carry.lua` (`wowf-analysis export-carry`):
+  - `]` / `[` walk the carry items first. At Horde a commodity buys under the limit as before. A recipe or other item opens Blizzard's list for it, and you click Buyout on a listing at or under the limit. Accept on any non-commodity play now does that, where before it only printed a message.
+  - Item tooltips show `CARRY ≤ buy ×qty → BW ask`.
+  - At Blackwater the post box re-judges the plan's ask against the live listings: **post at the ask**, **undercut** to 1c under a cheaper listing that appeared since the plan (never below the floor: 80 % of the ask, or break-even on what you paid), or **HOLD**.
+  - `/wuwei post fill on` (off by default) writes that price into Blizzard's price box. Test it with one cheap post first (checklist 70).
+  - `/wuwei carry [on|off]` lists the carry items or turns the list off. Both switches are also in the Orrery menu.
+- **Snipe key** (SPEC D-074). `/wuwei snipe <item>`, then mash the new Snipe binding (`\` with `/wuwei keys default`):
+  - It refreshes the item's listings.
+  - When units sit 20 %+ under the wall price (and a relist at the wall would still clear 15 % after the cut and deposit), it quotes exactly those units, then confirms if the price held or cancels if someone was faster.
+  - One action per press, capped at 20g a quote. It refuses when the wall is over 1.2× the week's sales.
+  - `/wuwei snipe log` shows how often it found and caught cheap units.
+
+## 0.13.0
+- **Augur tooltip rows** (SPEC D-071, repo ADR 0004). With Augur installed, Wuwei hands its item rows to Augur instead of drawing them: the plan or steals line first, then the short price rows, and the full two-house block when you hold Shift. Without Augur the tooltip is unchanged.
+
+## 0.12.0
+- **Orrery menu** (SPEC D-070). With Orrery installed, Wuwei's settings appear in its minimap menu: Enabled, Post helper, Shuttle plays, Price block on tooltips, House, the steals switches (watchlist, alert sound, depth checks) with Scan steals, Check open rows and Stop the scan, Vendor flip alerts, and report actions (status, ledger summary, key bindings, vendor memory, Bind the default keys). Every row runs the same code as its `/wuwei` command, with the same chat lines. Nothing changes without Orrery.
+
+## 0.11.1
+- **No depth checks while an item page is open** (SPEC D-069). Fixes a likely cause of Blizzard's `Blizzard_AuctionHouseUtil.lua:53: attempt to index local 'rowData'` error when hovering an item's listings. Blizzard's item pages reload their list on every item search, including the ones a steal scan sends for other items. Now:
+  - A scan or Check sends its depth checks only while Blizzard's browse list is showing. If you are on an item page, the Sell tab or the Auctions tab, the depth checks pause, the CHECK rows stay, and the summary says `depth checks paused`. Go back to the browse list and click Check for the rest.
+  - Check clicked from an item page refuses and tells you why.
+  - If the error ever appears on an auction house visit with no scan or check, report it: the cause is then something else.
+
 ## 0.11.0
 - **Transfer-aware prices** (SPEC D-068). Some auction house "sales" are gold being moved, often between factions through Blackwater: a cheap item listed at a huge price and bought by the seller's partner. They are not prices you can sell at. From the next `wowf-analysis export-addon`:
   - A sale at 5× or more the usual sale price at the dearer of the other two houses, and at least 10g above it, no longer counts toward an item's `sells`, its steal fair value, its best exit or its vendor-flip value. In the week to 11-23 this changed the value of 24 Blackwater items by more than 20%. Examples: Schematic: Flash Bomb 17g → 1g, Formula: Enchant Gloves - Riding Skill 100g → 15g.

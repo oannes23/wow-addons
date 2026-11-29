@@ -6,4 +6,7 @@
 	<Binding name="WUWEI_SKIP" category="BINDING_HEADER_WUWEI">
 		Wuwei_Skip();
 	</Binding>
+	<Binding name="WUWEI_SNIPE" category="BINDING_HEADER_WUWEI">
+		Wuwei_Snipe();
+	</Binding>
 </Bindings>

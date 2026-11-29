@@ -154,8 +154,63 @@ function Post.Read()
     deposit = C_AuctionHouse.CalculateItemDeposit(loc, duration, qty)
   end
   local house = ns.House.Detect()
+  local slotKey
+  if loc.GetBagAndSlot then
+    local ok, bag, slot = pcall(loc.GetBagAndSlot, loc)
+    if ok and bag then slotKey = bag .. ":" .. tostring(slot) end
+  end
   return { itemID = itemID, qty = qty, unit = unit, deposit = deposit, house = house, duration = duration,
-    durationAssumed = assumed, vendor = VendorPrice(itemID, ns.Plan.Item(itemID)) }
+    durationAssumed = assumed, vendor = VendorPrice(itemID, ns.Plan.Item(itemID)), frame = f,
+    isCommodity = isCommodity, slotKey = slotKey }
+end
+
+-- Listing mode (SPEC D-073, D-075): with `/wuwei post fill on`, the carry verdict's price goes into Blizzard's price box.
+-- Never from inside the UpdatePostState hook: Blizzard's LargeMoneyInputFrame:SetAmount writes copper, silver, gold in
+-- turn and each write fires UpdatePostState (Blizzard_MoneyFrame/Shared/MoneyInputFrame.lua:101), so a fill made there
+-- is overwritten by the rest of Blizzard's write (the 0.14.0 "fills once per /reload" bug). Post.Update only schedules
+-- the fill for the next frame (C_Timer.After 0), outside Blizzard's call stack.
+-- Fill when the box is empty, holds one of Blizzard's own values (its default price, the cheapest listing, the cheapest
+-- other listing), or holds our earlier fill for this item and the verdict has moved. A price you typed stays.
+-- On by default (D-077): ~8 Post clicks after a fill went through on 11-28, so taint doesn't block them [INGAME n~8].
+function Post.Fill(s, v, live)
+  if not (ns.db and ns.db.postFill == true and v and v.price) then return false end
+  local input = s.frame and s.frame.PriceInput
+  if not (input and input.SetAmount) then return false end
+  local key = s.itemID .. ":" .. tostring(s.slotKey)
+  local cur = s.unit or 0
+  if cur == v.price then Post.filled, Post.filledPrice = key, v.price return false end
+  local def
+  if s.frame.GetDefaultPrice then
+    local ok, d = pcall(s.frame.GetDefaultPrice, s.frame)
+    if ok then def = d end
+  end
+  local auto = cur == 0 or cur == def or (live and (cur == live.first or cur == live.lowest))
+    or (Post.filled == key and cur == Post.filledPrice)
+  if Post.filled == key and not auto then return false end -- you typed this price: leave it
+  Post.filled, Post.filledPrice = key, v.price
+  return (pcall(input.SetAmount, input, v.price))
+end
+
+-- The deferred half of the fill: re-read the frame and re-judge, then fill. One pending run at a time.
+function Post.RunFill()
+  Post.fillPending = false
+  local s = Post.Read()
+  local Carry = ns.Carry
+  if not (s and Carry and s.house) then return end
+  if ns.Role and not ns.Role.Trading() then return end -- D-081: the carry fill runs on the bank alt
+  local e = Carry.Item(s.itemID)
+  if not e or e.to ~= s.house then return end -- only at the line's sell house (D-079)
+  local live = Carry.Live(s.frame, s.isCommodity, s.itemID, e.ask)
+  local v = Carry.Verdict(e, live, ns.Ledger.CostBasis(s.itemID))
+  Post.Fill(s, v, live) -- its SetAmount fires Blizzard's UpdatePostState, which refreshes the box (" · filled")
+end
+
+function Post.ScheduleFill()
+  if Post.fillPending then return end
+  local T = _G.C_Timer
+  if not (T and T.After) then return end -- no timer: no fill (filling inline is the bug D-075 fixes)
+  Post.fillPending = true
+  T.After(0, function() local ok = pcall(Post.RunFill) if not ok then Post.fillPending = false end end)
 end
 
 local function Build()
@@ -194,9 +249,27 @@ function Post.Update()
   local c = Post.Compute(s)
   c.durationAssumed = s.durationAssumed
   c.hours = ns.Markets and s.house and ns.Markets.PostHint(s.house, s.itemID) or nil
+  local lines = Post.Lines(c)
+  local Carry = ns.Carry
+  local e = Carry and s.house and (not ns.Role or ns.Role.Trading()) and Carry.Item(s.itemID) -- D-081
+  if e and e.to ~= s.house then e = nil end -- listing mode only at the line's sell house (D-079)
+  if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
+    local live = Carry.Live(s.frame, s.isCommodity, s.itemID, e.ask)
+    local v = Carry.Verdict(e, live, c.basis)
+    c.carry, c.verdict = e, v
+    local head = Carry.Lines(e, v)
+    if v.price and ns.db.postFill == true then
+      if s.unit == v.price then head[#head] = head[#head] .. L[" · filled"] else Post.ScheduleFill() end
+    end
+    table.insert(lines, 1, head[2])
+    table.insert(lines, 1, head[1])
+  end
   if not Post.frame then Post.frame = Build() end
   Place(Post.frame)
-  Post.frame.text:SetText(table.concat(Post.Lines(c), "\n"))
+  Post.frame.text:SetText(table.concat(lines, "\n"))
+  local text = Post.frame.text
+  local h = text.GetStringHeight and text:GetStringHeight() or 0
+  if Post.frame.SetHeight then Post.frame:SetHeight(math.max(126, h + 16)) end -- carry lines make the box taller
   Post.frame:Show()
   Post.last = c
 end
@@ -218,8 +291,13 @@ function Post.Init()
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("AUCTION_HOUSE_SHOW")
   ev:RegisterEvent("AUCTION_HOUSE_CLOSED")
+  -- The sell frame's own listings arrive after the item is picked: re-judge the carry verdict on them (D-073).
+  ev:RegisterEvent("ITEM_SEARCH_RESULTS_UPDATED")
+  ev:RegisterEvent("COMMODITY_SEARCH_RESULTS_UPDATED")
   ev:SetScript("OnEvent", function(_, event)
-    if event == "AUCTION_HOUSE_SHOW" then Post.Hook() else Post.Hide() end
+    if event == "AUCTION_HOUSE_SHOW" then Post.Hook()
+    elseif event == "AUCTION_HOUSE_CLOSED" then Post.Hide() Post.filled = nil
+    elseif Post.frame and Post.frame:IsShown() then SafeUpdate() end
   end)
   Post.events = ev
 end

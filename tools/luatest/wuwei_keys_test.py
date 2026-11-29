@@ -326,10 +326,12 @@ def test_sell_never_posts():
 def test_gear_and_misc():
     rt, ns, g = boot3()
     K = ns.Keys
-    g.commodity = False                                              # item endpoint: not supported
+    g.commodity = False                                              # item endpoint: no keyboard buy
     press(g, "accept")
-    assert calls(g) == [] and len(g.sent) == 0 and K.state.gear
-    assert banner(g)[1].startswith("Gear: click in Blizzard UI")
+    # D-073: Accept opens Blizzard's buy list for gear (one search), never a purchase call; Buyout stays a click.
+    assert calls(g) == [] and len(g.sent) == 1 and K.state.gear
+    assert banner(g)[1].startswith("Gear: Blizzard's list is open; click Buyout on a listing ≤ "), banner(g)
+    g.sent = rt.eval("{}")
     g.commodity = True
     # AH closed: refuse without touching anything
     g.AuctionHouseFrame.shown = False
@@ -355,7 +357,8 @@ def test_bindings_and_slash():
     xml = (ROOT / "Bindings.xml").read_text()
     names = re.findall(r'<Binding name="(\w+)"[^>]*category="(\w+)"[^>]*>\s*([^<]+?)\s*</Binding>', xml)
     assert names == [("WUWEI_ACCEPT", "BINDING_HEADER_WUWEI", "Wuwei_Accept();"),
-                     ("WUWEI_SKIP", "BINDING_HEADER_WUWEI", "Wuwei_Skip();")], names
+                     ("WUWEI_SKIP", "BINDING_HEADER_WUWEI", "Wuwei_Skip();"),
+                     ("WUWEI_SNIPE", "BINDING_HEADER_WUWEI", "Wuwei_Snipe();")], names
     assert g.BINDING_HEADER_WUWEI == "Wuwei"
     for n, _, _ in names:
         assert g["BINDING_NAME_" + n]
@@ -363,12 +366,13 @@ def test_bindings_and_slash():
     slash = g.SlashCmdList["WUWEI"]
     before = len(g.printed); slash("keys")
     out = out_since(g, before)
-    assert out.count("unbound") == 2 and "WUWEI_ACCEPT" in out and "WUWEI_SKIP" in out, out
+    assert out.count("unbound") == 3 and "WUWEI_ACCEPT" in out and "WUWEI_SKIP" in out, out
     g.bindings["F9"] = "SOMETHING_ELSE"
     g.bindings["["] = "TAKEN"                                        # default for Skip is already used elsewhere
     before = len(g.printed); slash("keys default")
     out = out_since(g, before)
     assert g.bindings["]"] == "WUWEI_ACCEPT" and g.bindings["["] == "TAKEN" and g.saved == 1
+    assert g.bindings["\\"] == "WUWEI_SNIPE"
     assert "WUWEI_SKIP not set: [ is already bound to TAKEN." in out, out
     before = len(g.printed); slash("keys")
     assert "WUWEI_ACCEPT: ]" in out_since(g, before)
@@ -418,19 +422,20 @@ def test_grep_safety():
         if re.search(r"\b(StartQuote|ConfirmQuote|CancelQuote)\(", code) and not re.match(r"\s*local function", code):
             assert end < n < h_start, f"Keys.lua:{n}: wrapper used outside the press path"
         if n > h_start:
-            assert not re.search(r"\b(Press|AcceptImpl|SkipImpl|DoStart|DoQuoted|Keys\.Accept|Keys\.Skip|Wuwei_Accept|Wuwei_Skip)\b", code), \
+            assert not re.search(r"\b(Press|AcceptImpl|SkipImpl|SnipeImpl|DoStart|DoQuoted|Keys\.Accept|Keys\.Skip|Keys\.Snipe|Wuwei_Accept|Wuwei_Skip|Wuwei_Snipe)\b", code), \
                 f"Keys.lua:{n}: event-side code reaches the press path: {code.strip()}"
     # 4. Press-path entry points are reached only by the binding handlers; the handlers only call those.
     assert re.search(r"function Wuwei_Accept\(\) Keys\.Accept\(\) end", keys.read_text())
     assert re.search(r"function Wuwei_Skip\(\) Keys\.Skip\(\) end", keys.read_text())
+    assert re.search(r"function Wuwei_Snipe\(\) Keys\.Snipe\(\) end", keys.read_text())
     for f in p1.toc_files():
         p = ROOT / f
         if f.endswith(".lua") and p.exists() and f != "Keys.lua":
             for n, code in code_lines(p):
-                assert not re.search(r"\bKeys\.(Accept|Skip)\b|Wuwei_(Accept|Skip)", code), f"{f}:{n}"
+                assert not re.search(r"\bKeys\.(Accept|Skip|Snipe)\b|Wuwei_(Accept|Skip|Snipe)", code), f"{f}:{n}"
     xml = (ROOT / "Bindings.xml").read_text()
     bodies = re.findall(r">\s*([^<>]+?)\s*</Binding>", xml)
-    assert bodies == ["Wuwei_Accept();", "Wuwei_Skip();"]
+    assert bodies == ["Wuwei_Accept();", "Wuwei_Skip();", "Wuwei_Snipe();"]
     # 5. Every chat message goes through ns.L (the only literals allowed are formats/separators).
     for n, code in code_lines(keys):
         if re.search(r"\bSay\(", code) and not re.match(r"\s*local function Say", code):
@@ -455,6 +460,82 @@ def test_press_flag_and_errors():
     g.fire("COMMODITY_PURCHASE_SUCCEEDED"); assert len(g.WuweiDB.ledger) == 1       # no phantom buy from the failed start
 
 
+SNAP = r"""
+function snap()
+  local keys, out = {}, {}
+  for k, v in pairs(WuweiDB) do if type(v) ~= "table" then keys[#keys+1] = k .. "=" .. tostring(v) end end
+  table.sort(keys)
+  local b = {} for k, v in pairs(bindings) do b[#b+1] = k .. ">" .. v end table.sort(b)
+  local shown = {}
+  for _, f in ipairs(frames) do shown[#shown+1] = f.shown and "1" or "0" end
+  return table.concat(keys, ";") .. "|" .. table.concat(b, ",") .. "|" .. #sent .. "," .. #browse .. "," .. #ahCalls .. "|" .. table.concat(shown)
+end
+"""
+
+
+def test_orrery_menu_runs_the_slash_paths():
+    """ADR 0003 rule 3 (D-070): each menu set/run leaves the same state and prints the same chat as its slash command."""
+    rt, ns, g = boot3(shuttle=False)
+    regs = [r for r in g.REG.values() if r.e != "Augur.Provide"]
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Wuwei"
+    labels = [o.label for o in regs[0].spec.options.values()]
+    for want in ("Enabled", "Post helper", "Shuttle plays", "Price block on tooltips", "House", "Steals watchlist",
+                 "Steal alert sound", "Depth checks after a scan", "Scan steals", "Check open rows", "Stop the scan",
+                 "Vendor flip alerts", "Print remembered vendor flips", "Print the status", "Print the ledger summary",
+                 "Print the key bindings", "Bind the default keys"):
+        assert want in labels, want
+    # (label, value or None for an action, slash line, state to put both runtimes in first)
+    cases = [
+        ("Enabled", False, "toggle", ""), ("Enabled", True, "toggle", "WuweiDB.enabled = false"),
+        ("Enabled", True, None, ""),                                                # already on: no slash, no chat, no change
+        ("Post helper", False, "post", ""), ("Post helper", True, "post", "WuweiDB.post = false"),
+        ("Shuttle plays", True, "shuttle on", ""), ("Shuttle plays", False, "shuttle off", "WuweiDB.shuttle = true"),
+        ("Price block on tooltips", "short", "prices short", ""), ("Price block on tooltips", "off", "prices off", ""),
+        ("Price block on tooltips", "full", "prices full", "WuweiDB.prices = 'off'"),
+        ("House", "117", "house 117", ""), ("House", "auto", "house auto", "WuweiDB.house = 117"),
+        ("Steals watchlist", False, "steals off", ""), ("Steals watchlist", True, "steals on", "WuweiDB.steals = false"),
+        ("Steal alert sound", False, "steals sound off", ""), ("Steal alert sound", True, "steals sound on", "WuweiDB.stealsSound = false"),
+        ("Depth checks after a scan", False, "steals depth off", ""), ("Depth checks after a scan", True, "steals depth on", "WuweiDB.stealsDepth = false"),
+        ("Scan steals", None, "steals scan", ""), ("Check open rows", None, "steals check", ""),
+        ("Stop the scan", None, "steals stop", ""),
+        ("Vendor flip alerts", False, "vendor off", ""), ("Vendor flip alerts", True, "vendor on", "WuweiDB.vendor = false"),
+        ("Print remembered vendor flips", None, "vendors", ""), ("Print the status", None, "status", ""),
+        ("Print the ledger summary", None, "ledger", ""), ("Print the key bindings", None, "keys", ""),
+        ("Bind the default keys", None, "keys default", ""),
+        ("Bind the default keys", None, "keys default", "combat = true"),             # combat guard kept
+        ("This character is the bank alt", True, "role bank", "UnitGUID = function() return 'Player-1-0000AAAA' end"),
+        ("This character is the bank alt", False, "role none",
+         "UnitGUID = function() return 'Player-1-0000AAAA' end WuweiDB.roles = { ['Player-1-0000AAAA'] = 'bank' }"),
+        ("Open carry list", None, "list", ""),
+    ]
+    for label, val, line, pre in cases:
+        res = []
+        for via_menu in (False, True):
+            rt2, ns2, g2 = boot3(shuttle=False)
+            g2.mkAH3()
+            rt2.execute(SNAP)
+            if pre: rt2.execute(pre)
+            n = len(list(g2.printed.values()))
+            if via_menu:
+                opt = [o for o in [r for r in g2.REG.values() if r.e != "Augur.Provide"][0].spec.options.values() if o.label == label][0]
+                (opt.run() if val is None else opt.set(val))
+            elif line is not None:
+                g2.SlashCmdList["WUWEI"](line)
+            res.append((out_since(g2, n), g2.snap()))
+        assert res[0] == res[1], (label, val, res)
+        if line is not None and val is not None:
+            assert res[0][0], (label, "slash prints a line")
+    # getters read the live state
+    opts = {o.label: o for o in regs[0].spec.options.values()}
+    assert opts["Price block on tooltips"].get() == "full" and opts["House"].get() == "auto"
+    assert opts["Enabled"].get() is True and opts["Vendor flip alerts"].get() is True
+    n = len(list(g.printed.values()))
+    rt.execute("WUWEI_NS = ...", ns)
+    rt.execute("OPENED = 0 local t = WUWEI_NS.CarryList.Toggle WUWEI_NS.CarryList.Toggle = function(...) OPENED = OPENED + 1 return t(...) end")
+    regs[0].spec.open()
+    assert g.OPENED == 1                                                             # open = the carry list (D-082)
+
+
 def main():
     test_shuttle_off_queue()
     test_buy_path()
@@ -470,6 +551,7 @@ def main():
     test_bindings_and_slash()
     test_grep_safety()
     test_press_flag_and_errors()
+    test_orrery_menu_runs_the_slash_paths()
     print("Wuwei keys harness: OK")
 
 

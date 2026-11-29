@@ -177,6 +177,7 @@ function Mail.Scan(event)
   if not (ns.db and ns.db.ledgerState and GetInboxNumItems and GetInboxHeaderInfo) then return 0 end
   if ns.db.mail == false then return 0 end
   if event == "MAIL_SHOW" then visit = {} end
+  local me = ns.Role and ns.Role.GUID() or nil -- D-083: dedupe records are per character
   local now = GetServerTime()
   local seen = State()
   local kept = {}
@@ -208,7 +209,7 @@ function Mail.Scan(event)
   for k, cis in pairs(byKey) do
     local recs = {}
     for j, s in ipairs(seen) do
-      if s.p and s.k == k then recs[#recs + 1] = j end
+      if s.p and s.k == k and (s.by == nil or s.by == me) then recs[#recs + 1] = j end
     end
     if #recs > 0 then
       sort(cis, function(a, b) return cur[a].at < cur[b].at end)
@@ -225,7 +226,8 @@ function Mail.Scan(event)
     local j = match[ci]
     if not j then
       for js, s in ipairs(seen) do
-        if not used[js] and s.p ~= false and s.k == r.k and abs((s.at or 0) - r.at) <= Mail.MATCH_SLACK then
+        if not used[js] and s.p ~= false and s.k == r.k and abs((s.at or 0) - r.at) <= Mail.MATCH_SLACK
+           and (s.by == nil or s.by == me) then -- D-083: another character's identical mail is a different mail
           j = js
           break
         end
@@ -241,7 +243,7 @@ function Mail.Scan(event)
         outcome = r.outcome, itemName = r.itemName, gross = r.gross, deposit = r.deposit, cut = r.cut, net = r.net,
         sender = r.sender, house = r.house, at = r.at })
       if e then
-        seen[#seen + 1] = { k = r.k, at = r.at }
+        seen[#seen + 1] = { k = r.k, at = r.at, by = me }
         used[#seen] = true
         added = added + 1
       end
@@ -293,7 +295,7 @@ function Mail.Repair()
   end
   db.ledger = keep
   local seen = {}
-  for _, h in ipairs(heads) do seen[#seen + 1] = { k = Key(h), at = h.at } end
+  for _, h in ipairs(heads) do seen[#seen + 1] = { k = Key(h), at = h.at, by = ns.Role and ns.Role.GUID() or nil } end
   if db.ledgerState then db.ledgerState.mail = seen end
   db.mailRepair = 1
   ns.Ledger.Invalidate()

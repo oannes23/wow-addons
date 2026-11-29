@@ -18,9 +18,12 @@ function GetServerTime() return server end   -- 2026-11-09T07:42:00Z, i.e. plan 
 function GetZoneText() return zone end
 function GetSubZoneText() return subzone end
 function UnitFactionGroup() return faction end
+function UnitGUID(u) return "Player-1-00000001" end -- D-083: owned/mail state is per character
 C_Map = { GetBestMapForUnit = function() return mapID end, GetMapInfo = function(id) return { name = "Map" .. id } end }
 EventUtil = { ContinueOnAddOnLoaded = function(_, fn) fn() end }
 SlashCmdList = {}
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 Enum = { TooltipDataType = { Item = 0 } }
 postCalls = {}
 TooltipDataProcessor = { AddTooltipPostCall = function(t, fn) postCalls[#postCalls+1] = { t, fn } end }
@@ -35,9 +38,14 @@ function FRAME:SetScript(n, fn) self.scripts[n] = fn end
 function FRAME:Show() self.shown = true end
 function FRAME:Hide() self.shown = false end
 function FRAME:IsShown() return self.shown end
-function FRAME:SetSize() end function FRAME:SetFrameStrata() end function FRAME:SetText(t) self.label = t end
+function FRAME:SetSize() end function FRAME:SetFrameStrata() end
 function FRAME:SetAllPoints() end function FRAME:SetColorTexture() end function FRAME:ClearAllPoints() self.points = {} end
 function FRAME:SetPoint(...) self.points = self.points or {} self.points[#self.points+1] = { ... } end
+-- Widget methods the carry list window (D-082) calls; plain state holders.
+for _, n in ipairs({ "SetMovable", "SetClampedToScreen", "EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetAutoFocus",
+  "SetMaxLetters", "ClearFocus", "StartMoving", "StopMovingOrSizing", "SetTexture" }) do FRAME[n] = function() end end
+function FRAME:GetText() return self.text or "" end
+function FRAME:SetText(t) self.label = t self.text = t end
 function FRAME:CreateFontString() return newFS() end
 function FRAME:CreateTexture() return setmetatable({ ev = {}, scripts = {} }, { __index = FRAME }) end
 function CreateFrame(kind, name, parent)
@@ -70,7 +78,7 @@ loadReq = {}
 C_Item = { GetItemNameByID = function(id) return NAMES[id] end, RequestLoadItemDataByID = function(id) loadReq[#loadReq+1] = id end }
 """
 
-TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Uses.lua", "Plan.lua", "House.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "Post.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Steals.lua", "Keys.lua", "Core.lua"]
+TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Steals.lua", "Keys.lua", "Core.lua"]
 
 
 def toc_files():
@@ -82,7 +90,7 @@ def strip_colors(s: str) -> str:
     return re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", s)
 
 
-GENERATED = ("Data/Plan.lua", "Data/Prices.lua", "Data/Uses.lua")  # private pipeline output, gitignored; the client tolerates their absence
+GENERATED = ("Data/Plan.lua", "Data/Prices.lua", "Data/Uses.lua", "Data/Carry.lua")  # private pipeline output, gitignored; the client tolerates their absence
 
 
 def boot(use_generated_plan: bool = False, extra: str = "", use_generated_prices: bool = False):
@@ -97,7 +105,8 @@ def boot(use_generated_plan: bool = False, extra: str = "", use_generated_prices
     assert files == TOC_LUA, files  # TOC order is what we test
     for f in files:
         p = ROOT / f
-        if (f == "Data/Plan.lua" and not use_generated_plan) or (f in ("Data/Prices.lua", "Data/Uses.lua") and not use_generated_prices):
+        if (f == "Data/Plan.lua" and not use_generated_plan) or (f in ("Data/Prices.lua", "Data/Uses.lua") and not use_generated_prices) \
+                or f == "Data/Carry.lua":  # the carry list (D-073) is per-plan private data; wuwei_carry_test fabricates one
             continue
         if not p.exists():
             assert f in GENERATED, f"missing {f}"
@@ -239,8 +248,60 @@ def main() -> None:
     out = "\n".join(strip_colors(p) for p in g4.printed.values())
     assert "house: 114 (faction Horde)" in out and "BUILTIN SAMPLE" in out and "uiMapID: 85" in out and "usage:" in out, out
     test_shuttle_off()
+    test_augur_provider()
     test_panel_load_requests()
     print("Wuwei harness: OK")
+
+
+def test_augur_provider():
+    """D-071: with Augur accepting, no post-call; rows(ctx) = plan line, short at depth 0, full at depth 1."""
+    # Without Augur listening: the old post-call is registered and the spec is offered once.
+    rt, ns = boot()
+    g = rt.globals()
+    offers = [r for r in g.REG.values() if r.e == "Augur.Provide"]
+    assert len(offers) == 1 and offers[0].spec.accepted is None and len(g.postCalls) == 1
+
+    # With Augur accepting.
+    rt, ns = boot(extra="EventRegistry.TriggerEvent = function(self, e, spec) REG[#REG+1] = { e = e, spec = spec } if e == 'Augur.Provide' then spec.accepted = true end end")
+    g = rt.globals()
+    assert len(g.postCalls) == 0, "accepted: no own post-call"
+    spec = [r for r in g.REG.values() if r.e == "Augur.Provide"][0].spec
+    assert spec.addon == "Wuwei" and spec.kind == "item" and spec.order == 50
+    g.WuweiDB.shuttle = True
+    get = lambda ctx: [(strip_colors(r[1]), r[2], r.depth, r.color is not None) for r in (spec.rows(rt.eval(ctx)) or rt.table()).values()]
+    ctx = lambda depth, id="4304": "{ id = %s, depth = %d }" % (id, depth)
+    ns.Prices.Mode = rt.eval("function() return MODE end")
+    g.MODE = "full"
+    ns.Prices.Get = rt.eval("function() return nil end")  # no price data: price rows empty, the plan line alone
+    rows = get(ctx(0))
+    assert rows[0][0].startswith("Wuwei: SHUTTLE") and rows[0][2] == 0 and rows[0][3] is False, rows
+    # Stub PriceRows to see the mode routing and ordering without price data.
+    real = ns.Tooltip.PriceRows
+    real(4304, None, "short"); real(4304, None, "full")           # the mode override runs the real code
+    ns.Tooltip.PriceRows = rt.eval("function(id, data, mode) calls[#calls+1] = mode; return { { mode .. '-a' }, { mode .. '-b', '1g' } } end")
+    g.calls = rt.table()
+    r0 = get(ctx(0))
+    assert [(x[0], x[1], x[2]) for x in r0] == [(r0[0][0], None, 0), ("short-a", None, 0), ("short-b", "1g", 0), ("full-a", None, 1), ("full-b", "1g", 1)], r0
+    assert all(x[3] for x in r0[1:])                                   # price rows white
+    r1 = get(ctx(1))
+    assert [(x[0], x[2]) for x in r1[1:]] == [("full-a", 1), ("full-b", 1)], r1   # full instead of short
+    assert r1[0][0].startswith("Wuwei:") and r1[0][2] == 0
+    g.MODE = "short"
+    rs = get(ctx(0))
+    assert [(x[0], x[2]) for x in rs[1:]] == [("short-a", 0), ("short-b", 0)] and all(x[2] == 0 for x in rs), rs
+    g.MODE = "off"
+    ro = get(ctx(0))
+    assert [x[2] for x in ro] == [0, 0, 0] and ro[1][0] == "off-a", ro
+    g.MODE = "full"
+    # Guards.
+    assert spec.rows(rt.eval("{ depth = 0 }")) is None                 # nil id
+    assert spec.rows(rt.eval("{ id = 'x', depth = 0 }")) is None       # non-number id
+    rt.execute("issecretvalue = function(v) return v == 4304 end")
+    assert spec.rows(rt.eval(ctx(0))) is None                          # secret id
+    rt.execute("issecretvalue = nil")
+    g.WuweiDB.tooltip = False; assert spec.rows(rt.eval(ctx(0))) is None; g.WuweiDB.tooltip = True
+    g.WuweiDB.enabled = False; assert spec.rows(rt.eval(ctx(0))) is None; g.WuweiDB.enabled = True
+    assert len(get(ctx(0, "1"))) == 4                                   # not in plan: no plan line
 
 
 def test_shuttle_off():

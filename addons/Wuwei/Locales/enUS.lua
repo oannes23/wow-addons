@@ -14,3 +14,4 @@ ns.L = setmetatable({}, { __index = function(_, k) return k end })
 BINDING_HEADER_WUWEI = "Wuwei"
 BINDING_NAME_WUWEI_ACCEPT = "Accept (next step of the current play)"
 BINDING_NAME_WUWEI_SKIP = "Skip (next play, cancels a pending quote)"
+BINDING_NAME_WUWEI_SNIPE = "Snipe (refresh; buy the cheap units; confirm)"

@@ -16,7 +16,7 @@ local GetTime = GetTime
 local Keys = {}
 ns.Keys = Keys
 
-Keys.DEFAULTS = { WUWEI_ACCEPT = "]", WUWEI_SKIP = "[" } -- offered by `/wuwei keys default`, never forced (D-023)
+Keys.DEFAULTS = { WUWEI_ACCEPT = "]", WUWEI_SKIP = "[", WUWEI_SNIPE = "\\" } -- offered by `/wuwei keys default`, never forced (D-023)
 Keys.PURCHASE_WAIT = 10 -- s: Skip refuses to move on while a sent purchase has had less than this to answer (D-031)
 Keys.SEARCH_RETRY = 5 -- s: a search that never produced COMMODITY_SEARCH_RESULTS_UPDATED may be re-sent after this
 
@@ -30,27 +30,86 @@ local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 -- Queue
 ----------------------------------------------------------------------------------------------------
 local ACTIONABLE = { BUY = true, SELL = true, SHUTTLE = true }
+Keys.HOUSE_RECHECK = 1.5 -- s after AUCTION_HOUSE_SHOW (D-080)
+-- CARRY plays (Carry.lua, D-073) lead the queue: the smuggle list, bought at each line's `from` house, posted at its `to` (D-079).
 
 -- "buy" (search/quote/confirm) or "sell" (open the sell flow). SHUTTLE buys at the source, sells at the destination.
 function Keys.Mode(play, house)
   local sig = play.item.signal
   if sig == "BUY" then return "buy" end
   if sig == "SELL" then return "sell" end
-  if sig == "SHUTTLE" then return (house == ns.Plan.BLACKWATER) and "sell" or "buy" end
+  if sig == "CARRY" and play.item.mode then return play.item.mode end -- per route and house (D-079)
+  if sig == "SHUTTLE" or sig == "CARRY" then return (house == ns.Plan.BLACKWATER) and "sell" or "buy" end
+end
+
+-- Bag count (bags only: the bank can't be posted from), or nil when the API is missing (D-080).
+local function Held(id)
+  local CI = C_Item
+  if not (CI and CI.GetItemCount) then return nil end
+  local ok, n = pcall(CI.GetItemCount, id, false)
+  return ok and type(n) == "number" and n or nil
+end
+
+-- D-080: sells only while you hold the item; carry buys until your bags hold their qty. Sells first, then buys.
+-- Returns the play to queue (a carry buy is copied with its cap lowered to what's left), or nil.
+local function Gate(p, house)
+  local mode, held = Keys.Mode(p, house), Held(p.id)
+  if held == nil then return p, mode end
+  if mode == "sell" then return held > 0 and p or nil, mode end
+  local it = p.item
+  if it.signal == "CARRY" and it.qtyCap then
+    local got = ns.Carry.Acquired and ns.Carry.Acquired(p.id) or 0 -- D-083: bought by any bank alt, maybe mailed on
+    local left = it.qtyCap - math.max(held, got)
+    if left <= 0 then return nil, mode end
+    if left < it.qtyCap then
+      local item = {}
+      for k, v in pairs(it) do item[k] = v end
+      item.qtyCap = left
+      return { id = p.id, gain = p.gain, item = item }, mode
+    end
+  end
+  return p, mode
 end
 
 function Keys.Rebuild()
   local house = ns.House.Detect()
+  if ns.Role and not ns.Role.Trading() then -- D-081: trading runs on the bank alt; the snipe key still works here
+    S.queue, S.house, S.idx = {}, house, 1
+    Keys.Reset()
+    return
+  end
+  local oldIdx = S.idx or 1
   local keepID = S.queue[S.idx] and S.queue[S.idx].id
-  local q = {}
+  local sells, buys = {}, {}
+  local carried = {}
+  local function Add(p)
+    local g, mode = Gate(p, house)
+    if g then local t = mode == "sell" and sells or buys t[#t + 1] = g end
+  end
+  for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do carried[p.id] = true Add(p) end
   for _, p in ipairs(ns.Plan.Plays(house)) do
-    if ACTIONABLE[p.item.signal] then q[#q + 1] = p end
+    if ACTIONABLE[p.item.signal] and not carried[p.id] then Add(p) end
+  end
+  local q = sells
+  for _, p in ipairs(buys) do q[#q + 1] = p end
+  if Held(0) == nil then -- no bag API: the plan order as before (sells weren't gated, so don't reorder them)
+    q = {}
+    for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do q[#q + 1] = p end
+    for _, p in ipairs(ns.Plan.Plays(house)) do
+      if ACTIONABLE[p.item.signal] and not carried[p.id] then q[#q + 1] = p end
+    end
   end
   S.queue, S.house, S.idx = q, house, 1
-  for i, p in ipairs(q) do if p.id == keepID then S.idx = i end end
-  local cur = q[S.idx]
-  if not (cur and cur.id == keepID) then Keys.Reset() end
+  local kept = false
+  for i, p in ipairs(q) do if p.id == keepID then S.idx, kept = i, true end end
+  if not kept then
+    if keepID and #q > 0 then S.idx = math.min(oldIdx, #q) end -- the current play dropped: the next one moves up
+    Keys.Reset()
+  end
 end
+
+-- Mid-purchase or with a quote pending, the queue must not move (D-031/D-080).
+local function Busy() return S.phase == "purchasing" or S.phase == "quoting" or S.phase == "quoted" end
 
 local function Current()
   if #S.queue == 0 then Keys.Rebuild() end
@@ -95,9 +154,13 @@ Keys.Banner = Banner
 
 -- Pure: the two banner lines for the current state.
 function Keys.BannerText()
+  if Keys.snipe and Keys.snipe.id then return Keys.SnipeBanner() end
   local Plan = ns.Plan
   local play = S.queue[S.idx]
   if not play then
+    if ns.Role and not ns.Role.Trading() then
+      return L["Wuwei keys: trading runs on the bank alt."], L["Snipe key works here (/wuwei snipe <item>)."]
+    end
     return L["Wuwei keys: no actionable plays for this house."], ""
   end
   local it, house = play.item, S.house
@@ -110,7 +173,8 @@ function Keys.BannerText()
   if mode == "sell" then
     step = format(L["Accept: open the sell flow (post with Blizzard's Post button, sell ≥ %s)"], Plan.Money(it.sellMin))
   elseif S.gear then
-    step = L["Gear: click in Blizzard UI (keyboard buy supports commodities only)"]
+    step = it.buyMax and format(L["Gear: Blizzard's list is open; click Buyout on a listing ≤ %s (Accept searches again)"],
+      Plan.Money(it.buyMax)) or L["Gear: click in Blizzard UI (keyboard buy supports commodities only)"]
   elseif not it.buyMax then
     step = L["No buy limit in the plan; nothing to accept"]
   elseif S.phase == "idle" then
@@ -282,15 +346,23 @@ end
 
 local function AcceptImpl()
   if not AHOpen() then Say(L["Open the auction house first."]) return end
+  if Keys.snipe.phase ~= "idle" then Say(L["A snipe is in progress; press the snipe key to finish it."]) return end
   local play = Current()
-  if not play then Say(L["No actionable plays for this house."]) return end
+  if not play then
+    Say((ns.Role and not ns.Role.Trading()) and L["Trading runs on the bank alt; the snipe key works here."]
+      or L["No actionable plays for this house."])
+    return
+  end
   local it = play.item
   if Keys.Mode(play, S.house) == "sell" then return OpenSell(play) end
   if not it.buyMax then Say(L["No buy limit in the plan; nothing to accept"]) return end
   if S.phase == "idle" then
     if IsCommodity(play.id) == false then
+      -- Gear (item endpoint): Accept opens Blizzard's buy list for it (a search, not a purchase: D-073); you click
+      -- Buyout on a listing at or under the limit. Each further press searches again.
       S.gear = true
-      Say(L["Gear: click in Blizzard UI (keyboard buy supports commodities only)"])
+      local ok, how = ns.Panel.Search(play.id)
+      if not ok and how ~= "throttled" then Say(L["Search not sent: "] .. tostring(how)) end
       return
     end
     S.gear = nil
@@ -329,12 +401,215 @@ local function SkipImpl()
   if n > 0 then S.idx = S.idx % n + 1 end
 end
 
-function Keys.Accept() Press(AcceptImpl) end
-function Keys.Skip() Press(SkipImpl) end
+-- D-086: at an open mailbox's Send Mail tab the same two keys drive the mail hand-off instead.
+function Keys.Accept()
+  if ns.MailHand and ns.MailHand.Active() then return ns.MailHand.Accept() end
+  Press(AcceptImpl)
+end
+function Keys.Skip()
+  if ns.MailHand and ns.MailHand.Active() then return ns.MailHand.Skip() end
+  Press(SkipImpl)
+end
 
 -- The names Bindings.xml calls (SPEC D-023: the only addon-specific globals besides the compartment function).
 function Wuwei_Accept() Keys.Accept() end
 function Wuwei_Skip() Keys.Skip() end
+
+----------------------------------------------------------------------------------------------------
+-- Snipe (SPEC D-074): one bound key (WUWEI_SNIPE), mashed, on one commodity set with `/wuwei snipe <item>`.
+-- A press with fresh results holding units under the snipe price starts a quote for exactly those units; a press while
+-- a quote is held confirms it if the total is still under qty x snipe price, else cancels (someone took the cheap
+-- stacks first). Any other press refreshes the search. One server action per press, through the same gated wrappers.
+-- The snipe price comes from the live book: wall = the unit price at depth max(WALL_MIN, WALL_SHARE x units listed);
+-- max = min(DISCOUNT x wall, (wall x (1 - cut) - expected deposit loss) / (1 + MARGIN)), refused when the wall is over
+-- INFLATED x the 7-day sales in Data/Prices.lua (an inflated wall makes everything look cheap). The deposit is refunded
+-- on a sale, so only its expected loss counts: an 8 h relist's deposit x the chance it expires, from days of supply
+-- (D-076; 0.14.0 charged the whole 24 h deposit, which put Silk Cloth's snipe price at 86c against a 2s market).
+-- `/wuwei snipe <item> <price>` sets the snipe price by hand instead.
+-- Vendor floor (D-077): units under the item's vendor price (ItemSparse) are a profit with no relist at all, so the snipe
+-- price is never under vendor - 1c, and the inflation guard and a hand-set price don't stop those units.
+----------------------------------------------------------------------------------------------------
+Keys.SNIPE = { WALL_MIN = 100, WALL_SHARE = 0.10, DISCOUNT = 0.80, MARGIN = 0.10, INFLATED = 1.2, FRESH = 2,
+  RETRY = 3, QUOTE_WAIT = 4, GOLD = 200000, LOG = 500, RELIST_HOURS = 8 }
+
+-- Chance an 8 h relist at the wall expires, from days of supply (units listed / units sold per day). [INFER] shape;
+-- our own faction-house sell-through is 66 % overall (invoices to 11-28), floor-priced deep commodities sell faster.
+function Keys.SnipeExpiry(listed, perDay)
+  if not (perDay and perDay > 0) then return 0.5 end
+  local days = listed / perDay
+  return days <= 1 and 0.1 or (days <= 3 and 0.3 or 0.5)
+end
+local SN = { phase = "idle" }
+Keys.snipe = SN
+
+-- Pure. results = { {unitPrice, quantity, numOwnerItems}, ... } sorted cheapest first; o = { cut, depUnit (an 8 h
+-- relist's deposit per unit), perDay, sells, n, fixed (a hand-set snipe price), vendor (true vendor price) }.
+-- Returns { wall, max, avail, cost, listed, inflated, fixed, vendorMax, vendorUnits } or nil when the book is empty.
+function Keys.SnipeJudge(results, o)
+  local C, listed = Keys.SNIPE, 0
+  for _, r in ipairs(results) do listed = listed + math.max(0, (r.quantity or 0) - (r.numOwnerItems or 0)) end
+  if listed == 0 then return nil end
+  local depth, cum, wall = math.min(listed, math.max(C.WALL_MIN, math.floor(C.WALL_SHARE * listed))), 0, nil
+  for _, r in ipairs(results) do
+    cum = cum + math.max(0, (r.quantity or 0) - (r.numOwnerItems or 0))
+    if cum >= depth then wall = r.unitPrice break end
+  end
+  wall = wall or results[#results].unitPrice
+  local depLoss = (o.depUnit or 0) * Keys.SnipeExpiry(listed, o.perDay)
+  local mx = math.floor(math.min(C.DISCOUNT * wall, (wall * (1 - (o.cut or 0.05)) - depLoss) / (1 + C.MARGIN)))
+  local j = { wall = wall, max = mx, avail = 0, cost = 0, listed = listed }
+  if o.fixed then
+    j.max, j.fixed = o.fixed, true -- your price: no inflation guard either (you've looked at the market)
+  elseif o.sells and (o.n or 0) >= 5 and wall > C.INFLATED * o.sells then j.inflated, j.max = true, 0 end
+  if o.vendor and o.vendor > 1 then
+    j.vendorMax = o.vendor - 1
+    if j.vendorMax > j.max then j.max = j.vendorMax end
+  end
+  if j.inflated and not j.vendorMax then j.max = mx return j end -- the banner still shows what it would have been
+  j.vendorUnits = 0
+  for _, r in ipairs(results) do
+    if r.unitPrice > j.max then break end
+    local q = math.max(0, (r.quantity or 0) - (r.numOwnerItems or 0))
+    j.avail, j.cost = j.avail + q, j.cost + q * r.unitPrice
+    if j.vendorMax and r.unitPrice <= j.vendorMax then j.vendorUnits = j.vendorUnits + q end
+  end
+  return j
+end
+
+local function SnipeResults(id)
+  local out = {}
+  for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(id) do
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+    if r then out[#out + 1] = { unitPrice = r.unitPrice, quantity = r.quantity, numOwnerItems = r.numOwnerItems or 0 } end
+  end
+  table.sort(out, function(a, b) return a.unitPrice < b.unitPrice end)
+  return out
+end
+
+function Keys.SnipeLive()
+  if not SN.id then return nil end
+  local house = ns.House.Detect()
+  local dec = ns.Prices and ns.Prices.Decode(SN.id)
+  local d = dec and house and dec[house]
+  local sell = ns.Vendor and ns.Vendor.SellPrice(SN.id) or 0
+  return Keys.SnipeJudge(SnipeResults(SN.id), { cut = (ns.Post.Cut(house)),
+    depUnit = sell * ns.Post.DepositRate(house) * Keys.SNIPE.RELIST_HOURS, perDay = d and d.perDay10 and d.perDay10 / 10,
+    sells = d and d.sells, n = d and d.n, fixed = SN.fixed, vendor = ns.Vendor and ns.Vendor.TrueSell(SN.id) })
+end
+
+function Keys.SnipeReset()
+  SN.phase, SN.qty, SN.unit, SN.total, SN.max, SN.searchAt, SN.readyAt, SN.quoteAt, SN.purchasingAt =
+    "idle", nil, nil, nil, nil, nil, nil, nil, nil
+end
+
+function Keys.SnipeSet(id, fixed)
+  Keys.SnipeReset()
+  SN.id, SN.fixed = id, fixed
+end
+
+-- "1s60" (1s 60c), "2g50" (2g 50s), "1s 56c", "2g", "156" (copper) -> copper, or nil. Trailing digits without a
+-- unit take the unit below the last one written.
+local MONEY_UNIT, MONEY_NEXT = { g = 10000, s = 100, c = 1 }, { g = "s", s = "c" }
+function Keys.ParseMoney(t)
+  if type(t) ~= "string" then return nil end
+  t = t:lower():gsub("%s+", "")
+  if t == "" then return nil end
+  if t:match("^%d+$") then return tonumber(t) end
+  local total, last, pos = 0, nil, 1
+  while pos <= #t do
+    local n, u, e = t:match("^(%d+)([gsc]?)()", pos)
+    if not n then return nil end
+    if u == "" then
+      u = last and MONEY_NEXT[last]
+      if not u or e <= #t then return nil end
+    end
+    total, last, pos = total + tonumber(n) * MONEY_UNIT[u], u, e
+  end
+  return total
+end
+
+local function SnipeLog(j, bought)
+  local db = ns.db
+  if type(db.snipeLog) ~= "table" then db.snipeLog = {} end
+  local log = db.snipeLog
+  log[#log + 1] = { t = GetServerTime(), id = SN.id, wall = j and j.wall, max = j and j.max, avail = j and j.avail or 0,
+    listed = j and j.listed, bought = bought }
+  while #log > Keys.SNIPE.LOG do table.remove(log, 1) end
+end
+
+local function SnipeImpl()
+  if not AHOpen() then Say(L["Open the auction house first."]) return end
+  if not SN.id then Say(L["No snipe item: /wuwei snipe <item link or id>"]) return end
+  if S.phase ~= "idle" then Say(L["A play purchase is in progress; finish or Skip it first."]) return end
+  local now = GetTime()
+  if SN.phase == "purchasing" then
+    if now - (SN.purchasingAt or 0) < Keys.PURCHASE_WAIT then Say(L["Purchase sent; waiting for the server."]) return end
+    Keys.SnipeReset()
+  end
+  if SN.phase == "quoting" then
+    if now - (SN.quoteAt or 0) < Keys.SNIPE.QUOTE_WAIT then Say(L["Waiting for the price quote."]) return end
+    CancelQuote() -- no quote came back in time: drop it so the next press starts clean
+    ns.Ledger.EndBuy()
+    Keys.SnipeReset()
+    return
+  end
+  if SN.phase == "quoted" then
+    if SN.unit and SN.total and SN.total <= SN.max * SN.qty then
+      SN.phase, SN.purchasingAt = "purchasing", now
+      ConfirmQuote(SN.id, SN.qty)
+      Say(format(L["Snipe: confirming %d × %s for %s."], SN.qty, ItemName(SN.id), ns.Plan.Money(SN.total)))
+    else
+      CancelQuote()
+      ns.Ledger.EndBuy()
+      Say(format(L["Snipe missed: quote %s each is over %s (someone was faster)."], ns.Plan.Money(SN.unit or 0),
+        ns.Plan.Money(SN.max or 0)))
+      Keys.SnipeReset()
+    end
+    return
+  end
+  if SN.phase == "ready" and SN.readyAt and now - SN.readyAt <= Keys.SNIPE.FRESH then
+    local j = Keys.SnipeLive()
+    if j and j.avail > 0 then -- an inflated wall leaves max at the vendor floor or 0 (D-077)
+      local qty = math.min(j.avail, math.max(1, math.floor((ns.db.snipeGold or Keys.SNIPE.GOLD) / math.max(1, j.max))))
+      ns.Ledger.BeginBuy(SN.id, qty)
+      SN.qty, SN.max, SN.unit, SN.total, SN.phase, SN.quoteAt = qty, j.max, nil, nil, "quoting", now
+      StartQuote(SN.id, qty)
+      return
+    end
+  end
+  if SN.phase == "searching" and SN.searchAt and now - SN.searchAt < Keys.SNIPE.RETRY then return end
+  local ok, how = ns.Panel.Search(SN.id)
+  if ok then SN.phase, SN.searchAt, SN.readyAt = "searching", now, nil
+  elseif how ~= "throttled" then Say(L["Search not sent: "] .. tostring(how)) end
+end
+
+
+function Keys.Snipe() Press(SnipeImpl) end
+function Wuwei_Snipe() Keys.Snipe() end
+
+-- Banner text while sniping (shown instead of the play queue when a snipe item is set).
+function Keys.SnipeBanner()
+  local Plan = ns.Plan
+  local j = SN.phase ~= "idle" and Keys.SnipeLive() or nil
+  local head = format(L["SNIPE %s"], ItemName(SN.id)) .. (j and format(L[" · wall %s · snipe ≤ %s%s · %d listed"],
+    Plan.Money(j.wall), Plan.Money(j.max), j.fixed and L[" (set)"] or (j.vendorMax and j.max == j.vendorMax
+    and L[" (vendor)"] or ""), j.listed) or "")
+    .. ((j and (j.vendorUnits or 0) > 0) and ("|cff00ffcc" .. format(L[" · %d under vendor %s"], j.vendorUnits,
+    Plan.Money(j.vendorMax + 1)) .. "|r") or "")
+  local step
+  if SN.phase == "quoted" then
+    step = (SN.total and SN.max and SN.total <= SN.max * SN.qty)
+      and format(L["Snipe key: CONFIRM %d for %s"], SN.qty, Plan.Money(SN.total or 0))
+      or format(L["Snipe key: quote %s each is over %s, cancels"], Plan.Money(SN.unit or 0), Plan.Money(SN.max or 0))
+  elseif SN.phase == "quoting" then step = L["Waiting for the quote..."]
+  elseif SN.phase == "purchasing" then step = L["Purchase sent..."]
+  elseif j and j.inflated and j.avail == 0 then
+    step = L["Wall is over 1.2x the 7-day sales: no snipe price (refresh only)"]
+  elseif j and j.avail > 0 and SN.phase == "ready" then
+    step = format(L["HIT: %d at ≤ %s (%s): press the snipe key"], j.avail, Plan.Money(j.max), Plan.Money(j.cost))
+  else step = L["Snipe key: refresh"] end
+  return head, step
+end
 
 ----------------------------------------------------------------------------------------------------
 -- Events: read-only. They move the state machine's phase and the banner; they never call an AH action.
@@ -344,10 +619,22 @@ local H = {}
 function H.AUCTION_HOUSE_SHOW()
   Keys.Rebuild()
   Banner.Show()
+  local T = _G.C_Timer
+  if T and T.After then -- the deposit probe can resolve late (probe item data): re-read the house once (D-080)
+    T.After(Keys.HOUSE_RECHECK, function()
+      if AHOpen() and not Busy() and ns.House.Detect() ~= S.house then Keys.Rebuild() Banner.Refresh() end
+    end)
+  end
+end
+
+-- Posting or buying changes the bags: re-gate the queue (D-080).
+function H.BAG_UPDATE_DELAYED()
+  if AHOpen() and not Busy() then Keys.Rebuild() end
 end
 
 function H.AUCTION_HOUSE_CLOSED()
   Keys.Reset()
+  Keys.SnipeReset()
   S.gear = nil
   Banner.Hide()
 end
@@ -355,9 +642,19 @@ end
 function H.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
   local play = S.queue[S.idx]
   if play and play.id == itemID and S.phase == "searching" then S.phase = "ready" end
+  if SN.id == itemID and (SN.phase == "searching" or SN.phase == "ready") then -- snipe results: judge, log, alert
+    SN.phase, SN.readyAt = "ready", GetTime()
+    local j = Keys.SnipeLive()
+    SnipeLog(j, nil)
+    if j and j.avail > 0 then -- an inflated wall leaves max at the vendor floor or 0 (D-077)
+      local snd, kits = _G.C_Sound, _G.SOUNDKIT
+      if snd and snd.PlaySound then pcall(snd.PlaySound, (kits and kits.MAP_PING) or 3175) end
+    end
+  end
 end
 
 function H.COMMODITY_PRICE_UPDATED(unit, total)
+  if SN.phase == "quoting" or SN.phase == "quoted" then SN.unit, SN.total, SN.phase = unit, total, "quoted" return end
   if S.phase == "quoting" then
     S.unit, S.total, S.phase = unit, total, "quoted"
   elseif S.phase == "quoted" then
@@ -368,6 +665,12 @@ function H.COMMODITY_PRICE_UPDATED(unit, total)
 end
 
 function H.COMMODITY_PURCHASE_SUCCEEDED()
+  if SN.phase == "purchasing" then
+    SnipeLog(nil, SN.qty)
+    Say(format(L["Snipe: bought %d × %s for %s."], SN.qty or 0, ItemName(SN.id), ns.Plan.Money(SN.total or 0)))
+    Keys.SnipeReset()
+    return
+  end
   if S.phase == "purchasing" or S.phase == "quoted" then
     Say(L["Purchase complete. Accept searches again; Skip moves on."])
     Keys.Reset()
@@ -375,6 +678,11 @@ function H.COMMODITY_PURCHASE_SUCCEEDED()
 end
 
 function H.COMMODITY_PURCHASE_FAILED()
+  if SN.phase ~= "idle" then
+    Say(L["Snipe: purchase failed or the price is gone."])
+    Keys.SnipeReset()
+    return
+  end
   if S.phase ~= "idle" then Say(L["Purchase failed or the price is no longer available."]) end
   Keys.Reset()
 end
@@ -385,7 +693,7 @@ function H.ITEM_DATA_LOAD_RESULT() end
 ----------------------------------------------------------------------------------------------------
 -- /wuwei keys [default]
 ----------------------------------------------------------------------------------------------------
-local ACTIONS = { "WUWEI_ACCEPT", "WUWEI_SKIP" }
+local ACTIONS = { "WUWEI_ACCEPT", "WUWEI_SKIP", "WUWEI_SNIPE" }
 
 function Keys.Slash(arg)
   if arg == "default" then
@@ -422,4 +730,26 @@ function Keys.Init()
     if event ~= "AUCTION_HOUSE_CLOSED" then Banner.Refresh() end
   end)
   Keys.events = ev
+end
+
+-- /wuwei snipe log: what the refreshes saw (D-074: measure the hit rate before trusting the sniper).
+function Keys.SnipeLogLines()
+  local log = type(ns.db.snipeLog) == "table" and ns.db.snipeLog or {}
+  local by = {}
+  for _, e in ipairs(log) do
+    local b = by[e.id or 0] or { n = 0, hits = 0, units = 0, bought = 0 }
+    by[e.id or 0] = b
+    if e.bought then b.bought = b.bought + e.bought
+    else
+      b.n = b.n + 1
+      if (e.avail or 0) > 0 then b.hits, b.units = b.hits + 1, b.units + e.avail end
+    end
+  end
+  local out = {}
+  for id, b in pairs(by) do
+    out[#out + 1] = format(L["%s: %d refreshes, %d with cheap units (%d units seen), %d bought"],
+      ItemName(id), b.n, b.hits, b.units, b.bought)
+  end
+  if #out == 0 then out[1] = L["snipe log: empty"] end
+  return out
 end

@@ -17,6 +17,9 @@ local DEFAULTS = {
   stealsSound = true, -- alert sound on a new steal
   prices = "full", -- two-house price block on item tooltips: "full" | "short" | "off" (SPEC D-044)
   vendor = true, -- vendor flip alerts at merchants (SPEC D-061); WuweiDB.vendorStock remembers limited-stock flips
+  carry = true, -- carry list (Data/Carry.lua, SPEC D-073): key queue, tooltip line, listing verdict
+  postFill = true, -- listing mode fills Blizzard's price box with the carry verdict (D-073; on by default since D-077)
+  snipeGold = 200000, -- D-074: most copper one snipe quote may spend (20g)
   house = nil, -- manual override (house id); nil = auto-detect
 }
 
@@ -26,6 +29,9 @@ local function InitDB()
   for k, v in pairs(DEFAULTS) do
     if db[k] == nil then db[k] = v end
   end
+  -- D-077: post fill was opt-in and InitDB stored its old default (false), so a saved false can't tell "never chose"
+  -- from "turned off". Turn it on once; `/wuwei post fill off` afterwards sticks (postFillSet).
+  if not db.postFillSet then db.postFill, db.postFillSet = true, true end
   ns.db = db
 end
 
@@ -50,6 +56,8 @@ local function Status()
   Say(format("ledger entries: %d | post helper: %s", #ns.Ledger.Entries(), tostring(ns.db.post)))
   Say(ns.Steals.StatusLine())
   Say(ns.Prices.StatusLine())
+  Say(ns.Carry.StatusLine())
+  Say(ns.Role.StatusLine())
   local remembered = 0
   for _, v in pairs(type(ns.db.vendorStock) == "table" and ns.db.vendorStock or {}) do
     if type(v) == "table" and type(v.items) == "table" then for _ in pairs(v.items) do remembered = remembered + 1 end end
@@ -66,9 +74,10 @@ local function Probe()
     tostring(mapID), tostring(info and info.name), GetZoneText(), GetSubZoneText(), tostring(UnitFactionGroup("player"))))
 end
 
-local function OnSlash(msg)
-  local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
-  cmd = cmd:lower()
+-- One dispatch for /wuwei and the Orrery menu (SPEC D-070, ADR 0003 rule 3): both call Do(cmd, rest).
+local function Do(cmd, rest)
+  cmd = (cmd or ""):lower()
+  rest = rest or ""
   if cmd == "" or cmd == "status" then
     Status()
   elseif cmd == "house" then
@@ -94,12 +103,31 @@ local function OnSlash(msg)
   elseif cmd == "probe" then
     Probe()
   elseif cmd == "post" then
+    local sub, arg = rest:lower():match("^(%S*)%s*(%S*)")
+    if sub == "fill" then -- listing mode (D-073): price fill, on by default (D-077)
+      if arg == "on" then ns.db.postFill = true elseif arg == "off" then ns.db.postFill = false
+      else ns.db.postFill = not ns.db.postFill end
+      Say(format("post fill: %s%s", ns.db.postFill and "on" or "off", ns.db.postFill
+        and " (the carry verdict's price goes into Blizzard's price box; if a Post click is ever blocked, turn it off)" or ""))
+      return
+    end
     ns.db.post = not ns.db.post
     if not ns.db.post then ns.Post.Hide() end
     Say(format("post helper: %s", tostring(ns.db.post)))
+  elseif cmd == "carry" then
+    local arg = rest:lower()
+    if arg == "on" then ns.db.carry = true elseif arg == "off" then ns.db.carry = false end
+    Say(ns.Carry.StatusLine())
+    if arg == "" then for _, line in ipairs(ns.Carry.ListLines(ns.House.Detect())) do Say(line) end end
+    if ns.Keys.Rebuild then ns.Keys.Rebuild() ns.Keys.Banner.Refresh() end
   elseif cmd == "ledger" then
     local sub, arg = rest:match("^(%S*)%s*(%S*)")
-    if sub == "clear" then
+    if sub == "epoch" then -- D-084: /wuwei ledger epoch <capital, e.g. 150g>
+      local cap = ns.Keys.ParseMoney and ns.Keys.ParseMoney(arg)
+      if not cap then Say("usage: /wuwei ledger epoch <starting capital, e.g. 150g>") return end
+      ns.Ledger.SetEpoch(cap)
+      Say(ns.Ledger.EpochLine())
+    elseif sub == "clear" then
       if arg == "confirm" then
         ns.Ledger.Clear()
         Say("ledger cleared")
@@ -111,8 +139,42 @@ local function OnSlash(msg)
     end
   elseif cmd == "keys" then
     ns.Keys.Slash(rest)
+  elseif cmd == "snipe" then -- D-074
+    local arg = rest:lower()
+    if arg == "off" or arg == "stop" then
+      ns.Keys.SnipeSet(nil)
+      Say("snipe: off")
+    elseif arg == "log" then
+      for _, line in ipairs(ns.Keys.SnipeLogLines()) do Say(line) end
+    else
+      -- "<link> [price]" or "<id> [price]"; the price (e.g. 1s60) sets the snipe price by hand (D-076).
+      local id, tail = rest:match("item:(%d+)[^|]*|h.-|h|r%s*(.*)$")
+      if not id then id, tail = rest:match("^%s*(%d+)%s*(.-)%s*$") end
+      if not id then id, tail = rest:match("item:(%d+)"), "" end
+      id = tonumber(id or "")
+      local fixed = tail and tail ~= "" and ns.Keys.ParseMoney(tail) or nil
+      if id and (not tail or tail == "" or fixed) then
+        ns.Keys.SnipeSet(id, fixed)
+        Say(format("snipe: %s, snipe price %s. Press the snipe key at the auction house: refresh, then buy the cheap "
+          .. "units, then confirm. /wuwei snipe off to stop.", C_Item.GetItemNameByID(id) or ("item " .. id),
+          fixed and ns.Plan.Money(fixed) or "auto (80% of the wall, after cut and expected deposit)"))
+      else
+        Say("usage: /wuwei snipe <item link or id> [price, e.g. 1s60] | off | log")
+      end
+    end
+    if ns.Keys.Banner then ns.Keys.Banner.Refresh() end
   elseif cmd == "steals" then
     ns.Steals.Slash(rest)
+  elseif cmd == "camp" then -- D-078
+    ns.Camp.Slash(rest)
+  elseif cmd == "role" then -- D-081
+    Say(ns.Role.Slash(rest))
+    if ns.Keys.Banner then ns.Keys.Banner.Refresh() end
+    if ns.MailHand then ns.MailHand.Refresh() end
+  elseif cmd == "partner" then -- D-086
+    Say(ns.MailHand.Slash(rest))
+  elseif cmd == "list" then -- D-082
+    ns.CarryList.Toggle()
   elseif cmd == "vendor" or cmd == "vendors" then
     ns.Vendor.Slash(cmd, rest)
   elseif cmd == "prices" then
@@ -122,9 +184,76 @@ local function OnSlash(msg)
       Say("usage: /wuwei prices [full | short | off]  (no argument cycles)")
     end
   else
-    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post | ledger [clear confirm] | keys [default] | "
-      .. "steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [fill on|off] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
+      .. "role [bank|none] | partner <Name-Realm>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
+end
+
+local function OnSlash(msg)
+  local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+  Do(cmd, rest)
+end
+
+-- Orrery menu (SPEC D-070): every set/run goes through Do, so chat lines, panel refreshes and hides match the slash.
+-- Slash toggles that only flip (toggle, post) are called only when the wanted value differs from the current one.
+local function OrreryOptions()
+  local L = ns.L
+  local function flip(cmd, want, cur)
+    if (want and true or false) ~= (cur and true or false) then Do(cmd) end
+  end
+  return {
+    { type = "action", label = L["Open carry list"], run = function() Do("list") end,
+      tip = L["Review and edit the smuggle plan: routes, prices, quantities."] },
+    { type = "toggle", label = L["This character is the bank alt"], get = function() return ns.Role.Me() == "bank" end,
+      set = function(v) Do("role", v and "bank" or "none") end,
+      tip = L["Trading (key queue, carry verdict, trading ledger) runs on bank alts; other characters get tooltips, steal scans and the snipe key."] },
+    { type = "toggle", label = L["Enabled"], get = function() return ns.db.enabled end,
+      set = function(v) flip("toggle", v, ns.db.enabled) end, tip = L["Master switch: tooltip line and panel."] },
+    { type = "toggle", label = L["Post helper"], get = function() return ns.db.post end,
+      set = function(v) flip("post", v, ns.db.post) end },
+    { type = "toggle", label = L["Carry list"], get = function() return ns.db.carry ~= false end,
+      set = function(v) Do("carry", v and "on" or "off") end, tip = L["The smuggle plan: key queue, tooltip line, listing verdict."] },
+    { type = "toggle", label = L["Fill the carry price when posting"], get = function() return ns.db.postFill == true end,
+      set = function(v) Do("post", "fill " .. (v and "on" or "off")) end,
+      tip = L["Writes the verdict's price into Blizzard's price box. Turn off if a Post click is ever blocked."] },
+    { type = "toggle", label = L["Shuttle plays"], get = function() return ns.db.shuttle end,
+      set = function(v) Do("shuttle", v and "on" or "off") end,
+      tip = L["Buy at your faction house, sell at Blackwater."] },
+    { type = "choice", label = L["Price block on tooltips"], get = function() return ns.Prices.Mode() end,
+      set = function(v) Do("prices", v) end,
+      values = { { "full", L["Full"] }, { "short", L["Short"] }, { "off", L["Off"] } } },
+    { type = "choice", label = L["House"],
+      get = function() return ns.db.house and tostring(ns.db.house) or "auto" end,
+      set = function(v) Do("house", v) end,
+      values = { { "auto", L["Auto-detect"] }, { "111", L["111 Alliance"] }, { "114", L["114 Horde"] },
+        { "117", L["117 Blackwater"] } } },
+    { type = "header", label = L["Steals"] },
+    { type = "toggle", label = L["Steals watchlist"], get = function() return ns.db.steals end,
+      set = function(v) Do("steals", v and "on" or "off") end },
+    { type = "toggle", label = L["Steal alert sound"], get = function() return ns.db.stealsSound ~= false end,
+      set = function(v) Do("steals", "sound " .. (v and "on" or "off")) end },
+    { type = "toggle", label = L["Depth checks after a scan"], get = function() return ns.db.stealsDepth ~= false end,
+      set = function(v) Do("steals", "depth " .. (v and "on" or "off")) end },
+    { type = "action", label = L["Scan steals"], run = function() Do("steals", "scan") end,
+      tip = L["Needs the auction house open."] },
+    { type = "action", label = L["Check open rows"], run = function() Do("steals", "check") end },
+    { type = "action", label = L["Stop the scan"], run = function() Do("steals", "stop") end },
+    { type = "header", label = L["Vendors"] },
+    { type = "toggle", label = L["Vendor flip alerts"], get = function() return ns.db.vendor ~= false end,
+      set = function(v) Do("vendor", v and "on" or "off") end },
+    { type = "action", label = L["Print remembered vendor flips"], run = function() Do("vendors") end },
+    { type = "header", label = L["Reports"] },
+    { type = "action", label = L["Print the status"], run = function() Do("status") end },
+    { type = "action", label = L["Print the ledger summary"], run = function() Do("ledger") end },
+    { type = "action", label = L["Print the key bindings"], run = function() Do("keys") end },
+    { type = "action", label = L["Bind the default keys"], run = function() Do("keys", "default") end,
+      tip = L["Binds only keys that are free; never in combat."] },
+  }
+end
+
+function ns.RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("list") end }) -- D-082: the rim menu's Open is the carry list
 end
 
 EventUtil.ContinueOnAddOnLoaded(addonName, function()
@@ -135,8 +264,10 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   ns.Mail.Init()
   ns.Post.Init()
   ns.Keys.Init()
+  ns.MailHand.Init()
   ns.Steals.Init()
   ns.Vendor.Init()
+  ns.RegisterOrrery()
 end)
 
 SLASH_WUWEI1 = "/wuwei"

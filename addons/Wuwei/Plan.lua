@@ -150,7 +150,8 @@ end
 
 -- INFO is muted orange: shuttle information, not a play.
 local COLORS = { SELL = "ff40e060", BUY = "ff40c0ff", SHUTTLE = "ffffa030", HOLD = "ffa0a0a0", AVOID = "ffff4040",
-  INFO = "ffb08050", STEAL = "ffff66cc", CHECK = "ffffcc66" } -- STEAL: watchlist listing at or below its alert price (SPEC D-037); CHECK: same, but depth unverified (D-051)
+  INFO = "ffb08050", STEAL = "ffff66cc", CHECK = "ffffcc66", CARRY = "ffff9933",
+  VENDOR = "ff00ffcc" } -- STEAL: watchlist listing at or below its alert price (SPEC D-037); CHECK: same, but depth unverified (D-051)
 local LABELS = { INFO = "SHUTTLE (off)" }
 function Plan.Colorize(signal, text) return "|c" .. (COLORS[signal] or "ffffffff") .. text .. "|r" end
 function Plan.Label(signal) return LABELS[signal] or signal end
@@ -187,6 +188,8 @@ function Plan.Rule(it, house)
     return "sell ≥ " .. Plan.Money(it.sellMin)
   elseif sig == "INFO" then
     return "→ " .. (Plan.ShuttleInfo(it) or "")
+  elseif sig == "CARRY" and ns.Carry then
+    return ns.Carry.Rule(it, house)
   end
   local ref = Plan.RefPrice(it, house)
   return ref and ("ref " .. Plan.Money(ref)) or ""

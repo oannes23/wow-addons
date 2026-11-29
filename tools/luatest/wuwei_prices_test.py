@@ -216,13 +216,6 @@ def smoke_generated_prices():
     return f"generated prices OK: {n} items, {bad} of the first 2000 render nothing"
 
 
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-    print("Wuwei prices harness: OK")
-    print(smoke_generated_prices())
-
 
 def test_transfer_awareness():
     # D-068: the floor marker, the count of transfer sales left out, and the guards (K, V, thin reference).
@@ -238,4 +231,36 @@ def test_transfer_awareness():
     assert lines(rt, ns, 5002, house=117)[0] == ("Blackwater (here)", "no sales 7d · floor 50s"), "under V"
     assert lines(rt, ns, 5003, house=117)[0] == ("Blackwater (here)", "no sales 7d · floor 100g"), "thin reference"
     assert "Horde sales" in lines(rt, ns, 5000, house=117, mode="short")[0][1]        # short mode keeps the marker
-    assert "|cffffa030" in ns.Prices.Lines(5000, rt.table_from({"mode": "full", "house": 117, "now": rt.globals().server}))[1][1]
+    assert "|cffffa030" in ns.Prices.Lines(5000, rt.table_from({"mode": "full", "house": 117, "now": rt.globals().server}))[1][2]
+
+
+def test_alliance_reference_row():
+    # D-072: Alliance 111 rides along as a reference row: last, tagged, never a haul, best net or stack value.
+    rt, ns = boot()
+    rt.execute(r'''return function(ns)
+      ns.PRICES.houses = { 114, 117, 111 }
+      ns.PRICES.snap[111] = "2026-11-09T04:40:00Z"
+      ns.PRICES.items[7976] = "490,600,77,45,349,123,627,15,2;1870,1875,10,10,989,26,103,-13,2;1218,1218,31,31,1000,82,336,5,2"
+      ns.PRICES.items[2589] = ns.PRICES.items[2589] .. ";500,500,10,10,90000,40,90,0,2"
+      ns.PRICES.items[4304] = ns.PRICES.items[4304] .. ";"
+    end''')(ns)
+    got = lines(rt, ns, 7976, mode="short")
+    assert got[0][0] == "Horde (here)" and got[1][0] == "Blackwater", got
+    assert got[2] == ("Alliance (ref)", "sells 10s · floor 12s 18c · 34/d"), got
+    assert got[3][0].startswith("Haul → Blackwater"), got       # the haul still targets Blackwater, not Alliance
+    got = lines(rt, ns, 7976, house=117, mode="short")
+    assert [r[0] for r in got[:3]] == ["Blackwater (here)", "Horde", "Alliance (ref)"], got
+    # Alliance pays 9g a unit for 2589, but it is no best net and no stack value: we can't sell there.
+    got = lines(rt, ns, 2589, vendorUnit=30, count=20)
+    assert ("Vendor 30c beats the AH (best net 21c)",) in got, got
+    assert ("Stack x20: 3s 80c Horde · 4s 25c Blackwater (net of cut)",) in got, got
+    assert not any(r[0].startswith("Alliance") for r in lines(rt, ns, 4304)), "an empty reference part shows nothing"
+    assert lines(rt, ns, 2589, house=111)[0][0] == "Horde"     # standing at Alliance: tradeable houses still lead
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+    print("Wuwei prices harness: OK")
+    print(smoke_generated_prices())

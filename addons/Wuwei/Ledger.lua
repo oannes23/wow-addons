@@ -3,7 +3,7 @@
 -- calls (all HasRestrictions). Hooks are hooksecurefunc post-hooks on Blizzard's own methods, so nothing is tainted.
 local _, ns = ...
 
-local floor, min, ipairs, pairs, sort, tremove = math.floor, math.min, ipairs, pairs, table.sort, table.remove
+local floor, min, max, ipairs, pairs, sort, tremove = math.floor, math.min, math.max, ipairs, pairs, table.sort, table.remove
 
 local Ledger = {}
 ns.Ledger = Ledger
@@ -25,6 +25,42 @@ end
 
 -- Append one entry. `extra` may carry total, auctionID, inferred, and the invoice fields (D-048; an invoice may
 -- carry itemName instead of itemID, and its own house).
+-- D-081: buys and posts take this character's book ("bank" on a bank alt, "main" elsewhere, nil when no bank alt
+-- exists). A settlement takes its post's book (found by auctionID), else none: posts made before D-081 settle on the
+-- character that posted them, and they were trades.
+local SETTLES = { sold = true, expired = true, cancel = true, invoice = true }
+function Ledger.BookFor(e)
+  local Role = ns.Role
+  if not Role then return nil end
+  if not SETTLES[e.kind] then return Role.Book() end
+  if e.auctionID then
+    local l = Ledger.Entries()
+    for i = #l, 1, -1 do
+      local p = l[i]
+      if p.kind == "post" and p.auctionID == e.auctionID then return p.book end
+    end
+  end
+  -- D-084: unmatched (mail invoices carry no auctionID) on a bank alt is the bank's: bank alts have no legacy posts
+  return Role.Me() == "bank" and "bank" or nil
+end
+
+-- D-084: the trading epoch: WuweiDB.epoch (set in game) over ns.LEDGER_EPOCH (the pipeline's data/epoch.json via
+-- export-carry). { ts = <server time>, capital = <copper> } or nil.
+local function EpNum(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
+function Ledger.Epoch()
+  for _, e in ipairs({ ns.db and ns.db.epoch or false, ns.LEDGER_EPOCH or false }) do
+    if type(e) == "table" and EpNum(e.ts) then return { ts = e.ts, capital = EpNum(e.capital) or 0 } end
+  end
+  return nil
+end
+
+function Ledger.SetEpoch(capital, ts)
+  if not ns.db then return nil end
+  ns.db.epoch = { ts = ts or GetServerTime(), capital = capital or 0 }
+  cache = nil
+  return ns.db.epoch
+end
+
 function Ledger.Add(kind, itemID, qty, unit, src, extra)
   local db = ns.db
   if not (db and db.ledger and (itemID or (extra and extra.itemName))) then return nil end
@@ -33,6 +69,7 @@ function Ledger.Add(kind, itemID, qty, unit, src, extra)
     unit = unit and Round(unit) or nil, house = (ns.House.Detect()), src = src,
   }
   if extra then for k, v in pairs(extra) do e[k] = v end end
+  e.book = Ledger.BookFor(e)
   local l = db.ledger
   l[#l + 1] = e
   while #l > Ledger.MAX_ENTRIES do tremove(l, 1) end
@@ -77,20 +114,60 @@ end
 local function Replay()
   if cache then return cache end
   local pools = {}
-  local r = { spent = 0, grossRevenue = 0, netRevenue = 0, cogs = 0, realized = 0, unbasedSoldQty = 0,
+  local r = { spent = 0, grossRevenue = 0, netRevenue = 0, cogs = 0, realized = 0, unbasedSoldQty = 0, depPaid = 0, depLost = 0,
     counts = { buy = 0, post = 0, sold = 0, cancel = 0, expired = 0, invoice = 0 }, items = pools,
     mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } }
+  local epoch = Ledger.Epoch()
+  local ep = epoch and { spent = 0, netRevenue = 0, cogs = 0, buys = 0, sold = 0, posts = 0,
+    depPaid = 0, depLost = 0, depRefund = 0, depUnknown = 0,
+    mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } } or nil
+  local depOf = {} -- D-085: auctionID -> { deposit, inEpoch } from the post
   for _, e in ipairs(Ledger.Entries()) do
-    r.counts[e.kind] = (r.counts[e.kind] or 0) + 1
-    if e.kind == "invoice" then
-      AddMail(r.mail, e)
-    elseif e.itemID then
-      local p = pools[e.itemID]
-      if not p then p = { qty = 0, cost = 0 } pools[e.itemID] = p end
-      AddPool(r, p, e)
+    if e.book ~= "main" then -- D-081: a main's buys, posts and their settlements are play, not trading
+      r.counts[e.kind] = (r.counts[e.kind] or 0) + 1
+      local inEpoch = ep and e.book == "bank" and (e.ts or 0) >= epoch.ts -- D-084
+      if e.kind == "post" then -- D-085: deposits
+        if e.deposit then r.depPaid = r.depPaid + e.deposit end
+        if e.auctionID then depOf[e.auctionID] = { e.deposit, inEpoch } end
+        if inEpoch then
+          ep.posts = ep.posts + 1
+          if e.deposit then ep.depPaid = ep.depPaid + e.deposit else ep.depUnknown = ep.depUnknown + 1 end
+        end
+      elseif (e.kind == "expired" or e.kind == "cancel") and e.auctionID and depOf[e.auctionID] then
+        local d = depOf[e.auctionID]
+        depOf[e.auctionID] = nil
+        if d[1] then
+          r.depLost = r.depLost + d[1]
+          if d[2] and ep then ep.depLost = ep.depLost + d[1] end
+        end
+      end
+      if e.kind == "invoice" then
+        AddMail(r.mail, e)
+        if inEpoch then
+          AddMail(ep.mail, e)
+          if e.outcome == "sold" and e.deposit then ep.depRefund = ep.depRefund + e.deposit end
+        end
+      elseif e.itemID then
+        local p = pools[e.itemID]
+        if not p then p = { qty = 0, cost = 0 } pools[e.itemID] = p end
+        local s0, n0, c0 = r.spent, r.netRevenue, r.cogs
+        AddPool(r, p, e) -- cost basis spans the epoch: carried-in stock keeps what it cost
+        if inEpoch then
+          ep.spent, ep.netRevenue, ep.cogs = ep.spent + r.spent - s0, ep.netRevenue + r.netRevenue - n0, ep.cogs + r.cogs - c0
+          if e.kind == "buy" then ep.buys = ep.buys + 1 elseif e.kind == "sold" then ep.sold = ep.sold + 1 end
+        end
+      end
     end
   end
-  r.realized = r.netRevenue - r.cogs
+  if ep then
+    ep.ts, ep.capital, ep.realized = epoch.ts, epoch.capital, ep.netRevenue - ep.cogs - ep.depLost
+    ep.proceeds = ep.mail.gross - ep.mail.cut
+    -- deposits paid go out; a sale's mail refunds its deposit. A refund for a post with no recorded deposit (made
+    -- before D-085) would count money that never left, so refunds are capped at what was recorded as paid.
+    ep.cash = epoch.capital - ep.spent + ep.proceeds - ep.depPaid + min(ep.depRefund, ep.depPaid)
+    r.epoch = ep
+  end
+  r.realized = r.netRevenue - r.cogs - r.depLost -- a deposit lost to an expiry or cancel is a cost (D-085)
   r.heldQty, r.heldCost = 0, 0
   for _, p in pairs(pools) do r.heldQty, r.heldCost = r.heldQty + p.qty, r.heldCost + p.cost end
   cache = r
@@ -121,14 +198,30 @@ function Ledger.Summary()
     string.format("entries: %d (cap %d) | buy %d, post %d, sold %d, cancel %d, expired %d, invoice %d",
       #Ledger.Entries(), Ledger.MAX_ENTRIES, c.buy, c.post, c.sold, c.cancel, c.expired, c.invoice),
     string.format("spent: %s | sales gross %s, net of cut %s", Money(r.spent), Money(r.grossRevenue), Money(r.netRevenue)),
-    string.format("cost of goods sold: %s | realized P&L: %s%s", Money(r.cogs), r.realized < 0 and "-" or "",
-      Money(math.abs(r.realized))),
+    string.format("cost of goods sold: %s | deposits lost (recorded since 0.20.0): %s | realized P&L: %s%s",
+      Money(r.cogs), Money(r.depLost), r.realized < 0 and "-" or "", Money(math.abs(r.realized))),
     string.format("held (bought, unsold): %d units, cost %s | sold without a buy on record: %d units",
       r.heldQty, Money(r.heldCost), r.unbasedSoldQty),
     string.format("mail (exact): %d sales, %d units, gross %s, cut %s, net %s | %d expired, %d canceled",
       r.mail.sold, r.mail.soldQty, Money(r.mail.gross), Money(r.mail.cut), Money(r.mail.net), r.mail.expired,
       r.mail.canceled),
+    Ledger.EpochLine(r),
   }
+end
+
+-- D-084: the since-epoch block, or a hint when no epoch is set.
+function Ledger.EpochLine(r)
+  local Money = ns.Plan.Money
+  local ep = (r or Replay()).epoch
+  if not ep then return "trading epoch: none (all totals above are since the ledger began)" end
+  local function signed(v) return (v < 0 and "-" or "+") .. Money(math.abs(v)) end
+  local unk = ep.depUnknown > 0 and string.format(" (%d post%s without a recorded deposit)", ep.depUnknown,
+    ep.depUnknown == 1 and "" or "s") or ""
+  return string.format("since %s (bank book): capital %s | spent %s (%d buys) | sales net %s, cost %s, deposits lost %s,"
+    .. " realized %s | mail proceeds %s (%d sales) | deposits out %s, refunded %s | cash ~%s%s",
+    date("!%m-%d %H:%MZ", ep.ts), Money(ep.capital), Money(ep.spent), ep.buys, Money(ep.netRevenue), Money(ep.cogs),
+    Money(ep.depLost), signed(ep.realized), Money(ep.proceeds), ep.mail.sold, Money(ep.depPaid), Money(ep.depRefund),
+    Money(ep.cash), unk)
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -140,6 +233,19 @@ local function State()
   db.ledgerState = db.ledgerState or { owned = {} }
   db.ledgerState.owned = db.ledgerState.owned or {}
   return db.ledgerState
+end
+
+-- D-083: the owned list is per character, so each record names who posted it (`by` = UnitGUID, never exported).
+-- A character resolves only its own vanished records. Records from before D-083 have no `by`: they belong to the
+-- one character that traded until then, the first non-bank character to read an owned list after the update
+-- (`legacyOwner`); a bank alt never resolves or claims them unless it sees them listed as its own.
+local function Me() return ns.Role and ns.Role.GUID() or nil end
+
+function Ledger.Mine(st, rec, me)
+  if not me then return false end
+  if rec.by then return rec.by == me end
+  if not st.legacyOwner and ns.Role and ns.Role.Me() ~= "bank" then st.legacyOwner = me end
+  return st.legacyOwner == me
 end
 
 local SOLD = (Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold) or 1
@@ -254,8 +360,12 @@ function Ledger.OnOwnedUpdated()
   -- house look vanished: touch nothing. SPEC D-030.
   local house, _, confident = ns.House.Detect()
   if not confident then return end
+  local me = Me()
+  if not me then return end -- D-083: without knowing whose list this is, read nothing from it
   sessionUpdates = sessionUpdates + 1
   local st = State()
+  st.baselineBy = st.baselineBy or {}
+  if st.baselined and not st.baselineBy[me] and Ledger.Mine(st, { by = nil }, me) then st.baselineBy[me] = true end
   local owned = st.owned
   local now = GetServerTime()
   local list = C_AuctionHouse.GetOwnedAuctions() or {}
@@ -269,12 +379,13 @@ function Ledger.OnOwnedUpdated()
       local qty = (live and live.quantity or 0) + g.soldQty
       local unit = live and (live.buyoutAmount or live.bidAmount)
       if not unit and g.soldQty > 0 then unit = g.soldGross / g.soldQty end
-      rec = { itemID = g.itemID, qty = qty, unit = unit and Round(unit), house = house }
+      rec = { itemID = g.itemID, qty = qty, unit = unit and Round(unit), house = house, by = me }
       owned[id] = rec
-      if st.baselined and rec.itemID then
+      if st.baselineBy[me] and rec.itemID then
         Ledger.Add("post", rec.itemID, qty, rec.unit, "OWNED_AUCTIONS_UPDATED", { auctionID = id, inferred = true })
       end
     end
+    if not rec.by then rec.by = me end -- listed as mine: claim a pre-D-083 record
     local base = rec.soldRowBase or 0
     if live then
       rec.cancelPending = nil -- still listed: whatever AUCTION_CANCELED said, this auction was not cancelled
@@ -304,7 +415,9 @@ function Ledger.OnOwnedUpdated()
   if #list == 0 and sessionUpdates == 1 then return end
   local gone = {}
   for id, rec in pairs(owned) do
-    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) then gone[#gone + 1] = id end
+    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) and Ledger.Mine(st, rec, me) then
+      gone[#gone + 1] = id
+    end
   end
   sort(gone)
   for _, id in ipairs(gone) do
@@ -313,6 +426,7 @@ function Ledger.OnOwnedUpdated()
     if not (rec.done or rec.sold) then Resolve(id, rec, now) end
   end
   st.baselined = true
+  st.baselineBy[me] = true
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -388,8 +502,10 @@ function H.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
   local owned = State().owned
   if p then
     local qty = p.isCommodity and p.qty or 1 -- non-commodity: Blizzard's "quantity" is the number of auctions
-    Ledger.Add("post", p.itemID, qty, p.unit, "AUCTION_HOUSE_AUCTION_CREATED", { auctionID = auctionID })
-    owned[auctionID] = { itemID = p.itemID, qty = qty, unit = p.unit, house = (ns.House.Detect()) }
+    -- D-085: the deposit the sell frame charged, split evenly over the auctions of a non-commodity batch
+    local dep = p.deposit and (p.isCommodity and p.deposit or Round(p.deposit / max(p.qty or 1, 1))) or nil
+    Ledger.Add("post", p.itemID, qty, p.unit, "AUCTION_HOUSE_AUCTION_CREATED", { auctionID = auctionID, deposit = dep })
+    owned[auctionID] = { itemID = p.itemID, qty = qty, unit = p.unit, house = (ns.House.Detect()), by = Me() }
     p.left = p.left - 1
     if p.isCommodity or p.left <= 0 then pendingPost = nil end
   end
@@ -448,12 +564,22 @@ function Ledger.Hook()
   -- Called by Blizzard only after PostCommodity/PostItem succeeded: (self, item, duration, quantity, ...).
   for _, key in ipairs({ "CommoditiesSellFrame", "ItemSellFrame" }) do
     local f = ahf[key]
-    SafeHook(f, "CachePendingPost", function(_, item, _, qty, a, b)
+    SafeHook(f, "CachePendingPost", function(frame, item, _, qty, a, b)
       local isCommodity = key == "CommoditiesSellFrame"
       pendingPost = { itemID = C_Item.GetItemID(item), qty = qty, unit = isCommodity and a or (b or a),
-        isCommodity = isCommodity, left = qty }
+        isCommodity = isCommodity, left = qty, deposit = Ledger.ReadDeposit(frame) }
     end)
   end
+end
+
+-- D-085: the sell frame's deposit for the post Blizzard just started. Called from the CachePendingPost post-hook,
+-- before ClearPost, so the frame still holds the item, duration and quantity (Blizzard_AuctionHouse*SellFrame.lua:
+-- GetDepositAmount -> C_AuctionHouse.Calculate*Deposit). nil if unreadable or secret.
+function Ledger.ReadDeposit(frame)
+  if not (frame and frame.GetDepositAmount) then return nil end
+  local ok, d = pcall(frame.GetDepositAmount, frame)
+  if not ok or d == nil or (issecretvalue and issecretvalue(d)) or type(d) ~= "number" or d < 0 or d ~= d then return nil end
+  return Round(d)
 end
 
 -- One-time (D-056): cancels recorded before 0.6.2 were booked as stated; they were guesses. Mark them inferred so

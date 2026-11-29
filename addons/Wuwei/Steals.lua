@@ -30,6 +30,11 @@ Steals.SOUND_GAP = 10 -- s between alert sounds
 Steals.SOUND_FALLBACK = 3175 -- SOUNDKIT.MAP_PING (Blizzard_SharedXML/Mainline/SoundKitConstants.lua)
 Steals.MAX_DEPTH = 15 -- automatic depth checks (item searches) per scan, on top of MAX_PER_SCAN (D-065)
 Steals.SETTLE = 1.5 -- s without a browse event before the first depth check (D-066)
+-- VENDOR rows (D-077): any browse row under the item's vendor price (ItemSparse only, never GetItemInfo: P-011) is a
+-- profit with no deposit, no cut and no wait. 7 days of snapshots (11-21 to 11-27, 114+117) held ~92k such auctions
+-- worth ~69g, almost all gear a few copper under vendor; 33 cleared 10s a listing (18g). So a margin floor:
+Steals.VENDOR_MIN = 1000 -- copper per unit for one-per-listing items (gear): 10s, or it isn't worth the bag slot
+Steals.VENDOR_SHARE = 0.10 -- stackables: the unit margin is at least this share of the vendor price (a stack multiplies it)
 
 local GEAR = { [2] = true, [4] = true } -- Enum.ItemClass.Weapon, Enum.ItemClass.Armor (tools/wowapi.py)
 -- Enum.AuctionHouseFilter quality values Blizzard turns on by default (Mainline AUCTION_HOUSE_DEFAULT_FILTERS).
@@ -40,7 +45,8 @@ local QUALITY_FILTERS = { "PoorQuality", "CommonQuality", "UncommonQuality", "Ra
 local S = { active = false, queue = {}, qi = 0, sent = 0 }
 Steals.state = S
 local found, notified, notifiedCheck, verdict = {}, {}, {}, {} -- verdict[id]: the player's own item search (D-051)
-Steals.found = found
+local vfound, vnotified = {}, {} -- VENDOR rows (D-077), same lifetime
+Steals.found, Steals.vfound = found, vfound
 
 local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 local function Money(c) return ns.Plan.Money(c) end
@@ -51,6 +57,18 @@ local function Money(c) return ns.Plan.Money(c) end
 local function AHOpen()
   local ahf = _G.AuctionHouseFrame
   return ahf and ahf:IsShown() and ahf or nil
+end
+
+-- D-069: Blizzard's item lists (an item or commodity buy page, Sell, Auctions) refresh on every
+-- ITEM_SEARCH_RESULTS_UPDATED, whatever item it is for, and a depth check's reply for another item leaves their rows
+-- without data (a Lua error on hover). Depth checks send only on the browse list. Feature-detected: if the display
+-- mode can't be read, as before.
+local function OnBrowseList()
+  local ahf, modes = AHOpen(), _G.AuctionHouseFrameDisplayMode
+  if not ahf or type(ahf.GetDisplayMode) ~= "function" or type(modes) ~= "table" or modes.Buy == nil then return true end
+  local ok, mode = pcall(ahf.GetDisplayMode, ahf)
+  if not ok or mode == nil then return true end
+  return mode == modes.Buy
 end
 
 local lastHouse -- last house detected at an AH (or confidently elsewhere)
@@ -249,13 +267,52 @@ function Steals.Observe(id, price, key, qty)
   return false
 end
 
+-- The true vendor price (ItemSparse via Data/Uses.lua) or nil. Never GetItemInfo's value: it can be 4x too high (P-011).
+function Steals.VendorPrice(id) return ns.Vendor and ns.Vendor.TrueSell(id) end
+
+-- Pure. Is `price` (per unit) under vendor `sell` by enough to flag? stack = max stack size (nil = unknown: gear rule).
+function Steals.VendorWorth(price, sell, stack)
+  if not (sell and price and price > 0 and price < sell) then return false end
+  local m = sell - price
+  if m >= Steals.VENDOR_MIN then return true end
+  return (stack or 1) > 1 and m >= math.max(2, Steals.VENDOR_SHARE * sell)
+end
+
+local function StackSize(id)
+  local I = _G.C_Item
+  if not (I and I.GetItemMaxStackSizeByID) then return nil end
+  local ok, n = pcall(I.GetItemMaxStackSizeByID, id)
+  return ok and type(n) == "number" and n or nil
+end
+
+-- One browse row seen at `price` with `qty` units listed: flag it VENDOR when it clears the floor, else drop the row.
+-- Returns true for a new or cheaper VENDOR row (sound-worthy).
+function Steals.ObserveVendor(id, price, key, qty)
+  local sell = Steals.VendorPrice(id)
+  if not Steals.VendorWorth(price, sell, StackSize(id)) then vfound[id] = nil return false end
+  vfound[id] = { id = id, price = price, key = key, vendor = sell, margin = sell - price, qty = qty,
+    pct = price / sell, at = GetTime() }
+  if vnotified[id] == nil or price < vnotified[id] then
+    vnotified[id] = price
+    Say(format(L["VENDOR %s listed at %s · a vendor pays %s (+%s/u, %s listed): buy and sell it to any vendor"],
+      ItemLink(id), Money(price), Money(sell), Money(sell - price), tostring(qty or "?")))
+    return true
+  end
+  return false
+end
+
 function Steals.Harvest(results)
   if not (Steals.On() and type(results) == "table") then return 0 end
   local s = Steals.Data()
   local best, empty = {}, {}
+  local vbest = {}
   for _, r in ipairs(results) do
     local key = r.itemKey
     local id = key and key.itemID
+    local p, q = r.minPrice, r.totalQuantity
+    if id and type(p) == "number" and p > 0 and (type(q) ~= "number" or q > 0) and Steals.VendorPrice(id) then
+      if not vbest[id] or p < vbest[id].minPrice then vbest[id] = r end
+    end
     if id and s.items[id] then
       -- SearchForItemKeys (and favorites browse) answer every requested key, including keys with nothing listed:
       -- totalQuantity 0, minPrice 0. Blizzard's list dims those rows ("noneAvailable"). They are not listings (D-041).
@@ -269,6 +326,9 @@ function Steals.Harvest(results)
   end
   for id in pairs(empty) do if not best[id] then found[id] = nil end end
   local new = 0
+  for id, r in pairs(vbest) do
+    if Steals.ObserveVendor(id, r.minPrice, r.itemKey, r.totalQuantity) then new = new + 1 end
+  end
   for id, r in pairs(best) do
     if Steals.Observe(id, r.minPrice, r.itemKey, r.totalQuantity) then new = new + 1 end
   end
@@ -276,12 +336,19 @@ function Steals.Harvest(results)
   return new
 end
 
--- Rows for the panel: deepest discount first, at most `limit`.
+-- Rows for the panel, at most `limit`: VENDOR rows first (certain profit, biggest unit margin first), then STEALs
+-- deepest discount first, then CHECKs. An item that is both shows once, as VENDOR.
 function Steals.Rows(limit)
   local out = {}
   if not Steals.On() then return out end
-  for _, f in pairs(found) do out[#out + 1] = f end
+  for _, f in pairs(vfound) do out[#out + 1] = f end
+  for id, f in pairs(found) do if not vfound[id] then out[#out + 1] = f end end
   sort(out, function(a, b)
+    if (a.vendor ~= nil) ~= (b.vendor ~= nil) then return a.vendor ~= nil end
+    if a.vendor then
+      if a.margin ~= b.margin then return a.margin > b.margin end
+      return a.id < b.id
+    end
     if (a.check or false) ~= (b.check or false) then return not a.check end -- verified STEALs above CHECKs
     if a.pct ~= b.pct then return a.pct < b.pct end
     return a.id < b.id
@@ -423,9 +490,11 @@ function Steals.Stop(reason)
   local n = 0
   for _ in pairs(found) do n = n + 1 end
   S.foundCount = n
-  if reason == "done" or reason == "budget" then
+  if reason == "done" or reason == "budget" or reason == "view" then
     local tail = ""
-    if reason == "budget" and ((S.depthSent or 0) > 0 or S.kind == "check") then
+    if reason == "view" then
+      tail = L[" (depth checks paused: an item or sell page is open; Check from the browse list for the rest)"]
+    elseif reason == "budget" and ((S.depthSent or 0) > 0 or S.kind == "check") then
       tail = L[" (depth checks stopped at the search budget; Check again in a minute for the rest)"]
     elseif reason == "budget" then
       tail = L[" (partial: search budget; Scan again in a minute to continue)"]
@@ -523,6 +592,7 @@ local function DepthTick(now)
   until not job or (f and f.check and type(f.key) == "table")
   S.job = job
   if not job then return Steals.Restore(now) end
+  if not OnBrowseList() then return Steals.Restore(now, "view") end -- D-069: rows stay CHECK
   if S.depthSent >= Steals.MAX_DEPTH or Free() < Steals.RESERVE or not ns.Throttle.Take() then
     return Steals.Restore(now, "budget")
   end
@@ -725,6 +795,10 @@ end
 -- click again a minute later.
 function Steals.Check()
   if not Preflight() then return false end
+  if not OnBrowseList() then -- D-069
+    Say(L["Go back to the browse list to Check: Blizzard's item and sell pages break under background item searches."])
+    return false
+  end
   local q = DepthQueue(true)
   if #q == 0 then Say(L["No CHECK rows to check."]) return false end
   local keys = {}
@@ -758,7 +832,7 @@ function Steals.StatusText()
   for _ in pairs(found) do n = n + 1 end
   if S.endedAt then
     return format(L["Steals: %d found · scanned %s ago · queries: %d%s"], n, Ago(S.endedAt), S.sent,
-      S.result == "budget" and L[" · partial"] or (Steals.Stopped() and L[" · stopped"] or ""))
+      (S.result == "budget" or S.result == "view") and L[" · partial"] or (Steals.Stopped() and L[" · stopped"] or ""))
   end
   if n > 0 then return format(L["Steals: %d found in browsed results · %d watched"], n, Steals.Count()) end
   return format(L["Steals: %d watched · Scan steals to check"], Steals.Count())
@@ -962,6 +1036,8 @@ local function Clear()
   for k in pairs(notified) do notified[k] = nil end
   for k in pairs(notifiedCheck) do notifiedCheck[k] = nil end
   for k in pairs(verdict) do verdict[k] = nil end
+  for k in pairs(vfound) do vfound[k] = nil end
+  for k in pairs(vnotified) do vnotified[k] = nil end
 end
 
 local H = {}

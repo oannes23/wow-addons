@@ -17,6 +17,9 @@ Prices.MODES = { "full", "short", "off" }
 -- Transfer-priced floor marker (D-068): a floor at least XFER_K x another house's sales (with XFER_SALES sales) and
 -- XFER_MIN copper above them. Mirrors the pipeline's K and V (wowf-ah-analysis transfers.py): change them together.
 Prices.XFER_K, Prices.XFER_MIN, Prices.XFER_SALES = 5, 100000, 3
+-- Reference-only houses (D-072): shown on the tooltip as evidence (Alliance is where a smuggled item's buyers live),
+-- never a haul target, a best net or a stack value: we don't trade there (D-032).
+Prices.REFERENCE = { [111] = true }
 local FIELDS = { "floor", "median", "units", "cheap", "sells", "n", "perDay10", "trend", "sellsDays", "xfer" } -- D-043 order (+D-068)
 
 local HOUSE_COLORS = { [111] = "ff4080ff", [114] = "ffe04848", [117] = "ff40c8d0" }
@@ -106,13 +109,14 @@ function Prices.Trend(t)
   return C(t < 0 and RED or GREEN, format("7d %+d%%", t))
 end
 
--- Houses in display order: the house you stand at first, then the export's order (D-044).
+-- Houses in display order: the house you stand at first, then the export's order (D-044); reference houses last (D-072).
 function Prices.Order(house)
   local P = Prices.Get()
   local out = {}
   if not (P and P.houses) then return out end
-  for _, h in ipairs(P.houses) do if h == house then out[1] = h end end
-  for _, h in ipairs(P.houses) do if h ~= out[1] then out[#out + 1] = h end end
+  for _, h in ipairs(P.houses) do if h == house and not Prices.REFERENCE[h] then out[1] = h end end
+  for _, h in ipairs(P.houses) do if h ~= out[1] and not Prices.REFERENCE[h] then out[#out + 1] = h end end
+  for _, h in ipairs(P.houses) do if Prices.REFERENCE[h] then out[#out + 1] = h end end
   return out
 end
 
@@ -162,9 +166,10 @@ function Prices.Lines(id, opts)
     local d = dec[h]
     local name = Plan.HouseName(h)
     local left = C(HOUSE_COLORS[h] or "ffffffff", name)
+    if Prices.REFERENCE[h] then left = left .. C(GREY, L[" (ref)"]) end
     if i == 1 and h == opts.house and opts.confident then left = left .. C(GREY, " (here)") end
     if not d then
-      rows[#rows + 1] = { left, C(GREY, L["no data"]) }
+      if not Prices.REFERENCE[h] then rows[#rows + 1] = { left, C(GREY, L["no data"]) } end -- a missing ref row is noise
     else
       local parts = {}
       if d.sells then
@@ -215,7 +220,7 @@ function Prices.Lines(id, opts)
     end
     local best
     for _, h in ipairs(order) do
-      local n = Net(dec[h], h)
+      local n = not Prices.REFERENCE[h] and Net(dec[h], h)
       if n and (not best or n > best) then best = n end
     end
     if best and vu >= best then
@@ -226,7 +231,7 @@ function Prices.Lines(id, opts)
   if full and opts.count and opts.count > 1 then
     local st = {}
     for _, h in ipairs(order) do
-      local n = Net(dec[h], h)
+      local n = not Prices.REFERENCE[h] and Net(dec[h], h)
       if n then st[#st + 1] = Prices.Money(n * opts.count) .. " " .. Plan.HouseName(h) end
     end
     if #st > 0 then

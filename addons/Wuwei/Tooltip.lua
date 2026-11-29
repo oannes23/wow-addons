@@ -3,13 +3,15 @@
 -- whose only play is the shuttle, "Wuwei: SHUTTLE (off) → BW ≥ 65s (2.4×) · ref 3s 60c · 42m" (information only).
 -- Items only in the steals watchlist: "Wuwei: STEAL ≤ 22g 50s · fair 45g (n 6) · 42m" (the plan line wins, D-039).
 -- Above it, for every item in Data/Prices.lua: the two-house price block (Prices.lua, D-042 to D-046).
-local _, ns = ...
+local addonName, ns = ...
 
 local Tooltip = {}
 ns.Tooltip = Tooltip
 
 -- Pure: the line for an item ID in the current house, or nil when the item is not in the plan.
 function Tooltip.Line(id)
+  local carry = id and ns.Carry and ns.Carry.TooltipLine(id) -- the current carry plan wins (D-073)
+  if carry then return carry end
   local Plan = ns.Plan
   local it = id and Plan.Item(id)
   if not it then return id and ns.Steals and ns.Steals.TooltipLine(id) or nil end
@@ -29,9 +31,9 @@ end
 -- The two-house price block (SPEC D-042 to D-046) as { left, right } rows, or nil. `data` is the tooltip data (stack
 -- count and the sell price line come from it); nil data = a bare item ID, one unit, no vendor flags.
 -- Below it, the uses block (vendor price, best use, crafts and disenchant per unit; Exits.lua, D-052).
-function Tooltip.PriceRows(id, data)
+function Tooltip.PriceRows(id, data, mode)
   local Prices = ns.Prices
-  local mode = Prices.Mode()
+  mode = mode or Prices.Mode() -- optional override (Augur rows ask for "short" and "full" explicitly, D-071)
   local stock = ns.Vendor and ns.Vendor.TooltipLine(id) -- a limited-stock vendor flip seen earlier (D-061)
   if mode == "off" then return stock and { { stock } } or nil end -- prices off: the vendor memory still shows
   local count, vendorUnit = Prices.Context(data)
@@ -67,8 +69,41 @@ local function OnItemTooltip(tooltip, data)
   if line then tooltip:AddLine(line) end
 end
 
+-- Augur provider rows (SPEC D-071, repo ADR 0004). Pure and cheap: it runs on every tooltip rebuild. Plan line first
+-- (the decision signal), then the glance price rows (short mode), then the full block at depth 1. Under ctx.depth >= 1
+-- the full rows replace the short ones; at depth 0 they ride along as hidden depth-1 rows so Augur shows "Shift: more".
+local WHITE = { 1, 1, 1 }
+local function Tag(out, rows, depth)
+  for _, r in ipairs(rows or {}) do out[#out + 1] = { r[1], r[2], depth = depth, color = WHITE } end
+end
+
+function Tooltip.AugurRows(ctx)
+  if not (ns.db and ns.db.enabled and ns.db.tooltip) then return nil end
+  local id = type(ctx) == "table" and ctx.id
+  if type(id) ~= "number" or (issecretvalue and issecretvalue(id)) then return nil end
+  local out = {}
+  local line = Tooltip.Line(id)
+  if line then out[1] = { line, depth = 0 } end
+  local mode = ns.Prices.Mode()
+  local data = ctx.data
+  if mode == "full" then
+    if (ctx.depth or 0) >= 1 then
+      Tag(out, Tooltip.PriceRows(id, data, "full"), 1)
+    else
+      Tag(out, Tooltip.PriceRows(id, data, "short"), 0)
+      Tag(out, Tooltip.PriceRows(id, data, "full"), 1)
+    end
+  else
+    Tag(out, Tooltip.PriceRows(id, data, mode), 0) -- "short": glance rows only; "off": the vendor memory row
+  end
+  return out
+end
+
 function Tooltip.Init()
   if Tooltip.registered then return end
+  local spec = { addon = addonName or "Wuwei", kind = "item", order = 50, rows = Tooltip.AugurRows }
+  if EventRegistry and EventRegistry.TriggerEvent then EventRegistry:TriggerEvent("Augur.Provide", spec) end
+  if spec.accepted then Tooltip.registered = true return end -- Augur draws our rows; one renderer per line (ADR 0004 §3)
   if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, OnItemTooltip)
     Tooltip.registered = true

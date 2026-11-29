@@ -961,6 +961,59 @@ def test_check_button():
     no_forbidden(g)
 
 
+def display_modes(rt, mode):
+    """Blizzard's AuctionHouseFrameDisplayMode tables and AuctionHouseFrame:GetDisplayMode (D-069)."""
+    rt.execute("AuctionHouseFrameDisplayMode = AuctionHouseFrameDisplayMode or { Buy = {}, ItemBuy = {}, ItemSell = {} }")
+    rt.execute("function AuctionHouseFrame:GetDisplayMode() return AuctionHouseFrameDisplayMode[self.mode] end")
+    rt.execute("AuctionHouseFrame.mode = '%s'" % mode)
+
+
+def test_depth_only_on_browse_list():
+    """D-069: no depth-check item search while a Blizzard item list (buy page, Sell) is showing: the phase stops before
+    its next send, rows stay CHECK, the summary and status say so, and Check refuses until the browse list is back."""
+    # on the browse list: as before
+    rt, ns, g = depth_setup()
+    display_modes(rt, "Buy")
+    ns.Steals.Scan(); run(g, ns)
+    assert items_searched(g) == [8485, 13518] and found_ids(ns) == [8485]
+
+    # Scan clicked from an item page: keys pass as usual, no item search, both rows stay CHECK, no restore needed
+    rt, ns, g = depth_setup()
+    S = ns.Steals
+    display_modes(rt, "ItemBuy")
+    before = len(g.printed)
+    S.Scan(); run(g, ns)
+    o = out(g, before)
+    assert items_searched(g) == [] and found_ids(ns) == [8485, 13518] and S.found[8485].check and S.found[13518].check
+    assert set(qs(g)) == {"keys"} and S.state.result == "view"
+    assert "depth checks paused: an item or sell page is open; Check from the browse list for the rest" in o, o
+    assert "partial" in strip(S.StatusText()), S.StatusText()
+    # Check refuses off the browse list and sends nothing
+    n = len(g.aq); before = len(g.printed)
+    assert S.Check() is False and len(g.aq) == n
+    assert "Go back to the browse list to Check" in out(g, before)
+    # back on the browse list, Check finishes them
+    rt.execute("AuctionHouseFrame.mode = 'Buy'")
+    g.now += 61
+    assert S.Check() is True
+    run(g, ns)
+    assert items_searched(g) == [8485, 13518] and found_ids(ns) == [8485]
+
+    # Sell tab opened mid-phase: the check in flight times out, no further item search, the D-066 restore still runs
+    rt, ns, g = depth_setup(itemSearch="never")
+    S = ns.Steals
+    display_modes(rt, "Buy")
+    S.Scan()
+    while S.state.active and not (S.state.phase == "depth" and S.state.awaiting):
+        g.now += 0.6; S.Tick()
+    rt.execute("AuctionHouseFrame.mode = 'ItemSell'")
+    before = len(g.printed)
+    run(g, ns)
+    assert items_searched(g) == [8485] and qs(g)[-1] == "keys" and S.state.result == "view"
+    assert S.found[13518].check and "depth checks paused" in out(g, before)
+    no_forbidden(g)
+
+
 def test_resale_text():
     rt, ns, g = boot2(plan_by_house(), 117)
     S = ns.Steals
@@ -1017,9 +1070,9 @@ def test_grep_safety():
     depth = next(i for i, l in enumerate(src, 1) if l.startswith("local function DepthTick"))
     end = next(i for i, l in enumerate(src, 1) if i > depth and l.startswith("end"))
     assert len(calls) == 1 and depth < calls[0] < end, calls
-    # Keys.lua gained nothing for steals (D-038), and Bindings.xml is unchanged
+    # Keys.lua gained nothing for steals (D-038); Bindings.xml holds only the key flow's bindings (snipe: D-074)
     assert "Steals" not in (ROOT / "Keys.lua").read_text()
-    assert (ROOT / "Bindings.xml").read_text().count("<Binding ") == 2
+    assert (ROOT / "Bindings.xml").read_text().count("<Binding ") == 3
     # Every chat message goes through ns.L
     for n, line in enumerate(src, 1):
         code = line.split("--", 1)[0]
@@ -1042,6 +1095,41 @@ def smoke_generated_plan():
     return f"generated plan: {S.Count()} steals, {len(jobs)} jobs {kinds}, house {S.Data().house}"
 
 
+def test_vendor_rows():
+    # D-077: any browse row under its ItemSparse vendor price, watched or not, is a VENDOR row above every STEAL.
+    rt, ns, g = boot2(plan_by_house(), 114)
+    S = ns.Steals
+    ns.USES = rt.eval("{ houses = { 114, 117 }, items = { [4306] = '150|', [2851] = '5000|', [13518] = '625|',"
+                      " [4390] = '125|' } }")
+    rt.execute("C_Item.GetItemMaxStackSizeByID = function(id) return ({ [4306] = 20, [4390] = 20 })[id] or 1 end")
+    assert S.VendorWorth(109, 150, 20) and not S.VendorWorth(145, 150, 20)      # 41c/u on silk; 5c is under 10 %
+    assert not S.VendorWorth(4500, 5000, 1) and S.VendorWorth(3900, 5000, 1)    # gear: 10s a listing
+    assert not S.VendorWorth(150, 150, 20) and not S.VendorWorth(0, 150, 20)
+    before = len(g.printed)
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 4306 }, minPrice = 109, totalQuantity = 3 },"
+                      "  { itemKey = { itemID = 2851 }, minPrice = 4700, totalQuantity = 1 },"
+                      "  { itemKey = { itemID = 13518 }, minPrice = 200000, totalQuantity = 1 } }"))
+    o = out(g, before)
+    assert "VENDOR item:4306 listed at 1s 9c" in o and "a vendor pays 1s 50c" in o and "+41c/u" in o, o
+    assert len(g.sounds) == 1
+    r = rows_ui(ns)
+    assert [x[0] for x in r] == ["VENDOR", "STEAL"], r                         # gear 3s under vendor: no row
+    assert "vendor pays 1s 50c" in r[0][2] and "+41c/u" in r[0][2] and "3 listed" in r[0][2], r[0]
+    # the same price again: no second alert; a cheaper one alerts again
+    before = len(g.printed)
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 4306 }, minPrice = 109, totalQuantity = 3 } }"))
+    assert "VENDOR" not in out(g, before)
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 4306 }, minPrice = 90, totalQuantity = 1 } }"))
+    assert "VENDOR" in out(g, before) and S.vfound[4306].margin == 60
+    # back over vendor: the row goes; an item with no ItemSparse value never flags (GetItemInfo is P-011)
+    S.Harvest(rt.eval("{ { itemKey = { itemID = 4306 }, minPrice = 200, totalQuantity = 99 },"
+                      "  { itemKey = { itemID = 9999 }, minPrice = 1, totalQuantity = 9 } }"))
+    assert S.vfound[4306] is None and S.vfound[9999] is None
+    g.fire("AUCTION_HOUSE_CLOSED")
+    assert len(list(S.vfound.keys())) == 0
+    no_forbidden(g)
+
+
 def main():
     test_absent_steals_is_noop()
     test_scan_keys_path_alerts_and_panel()
@@ -1055,9 +1143,11 @@ def main():
     test_api_errors_do_not_break()
     test_block_selection_by_house()
     test_steal_vs_check_by_total_quantity()
+    test_vendor_rows()
     test_depth_check_on_item_search()
     test_auto_depth_after_scan()
     test_check_button()
+    test_depth_only_on_browse_list()
     test_resale_text()
     test_grep_safety()
     print("Wuwei steals harness: OK")

@@ -79,6 +79,13 @@ function Vendor.Value(id, h)
   return nil
 end
 
+-- The vendor price from ItemSparse (Data/Uses.lua) only, or nil. For decisions that are only safe on the true value
+-- (VENDOR rows, the snipe's vendor floor: D-077); GetItemInfo's value can be 4x too high (P-011).
+function Vendor.TrueSell(id)
+  local d = ns.Exits and ns.Exits.Decode(id)
+  return d and d.sell and d.sell > 0 and d.sell or nil
+end
+
 -- Vendor sell price (what a vendor pays you; it sets the deposit): ItemSparse via Data/Uses.lua, else GetItemInfo
 -- (an upper bound, P-011), else nil = not loaded yet (the caller asks for the item data and judges again).
 function Vendor.SellPrice(id)

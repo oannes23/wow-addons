@@ -19,6 +19,8 @@ addons/Wuwei/Data/Plan.lua
 addons/Wuwei/Data/Prices.lua
 # Wuwei uses/transform table, same source (Wuwei SPEC D-052)
 addons/Wuwei/Data/Uses.lua
+# Wuwei carry list (the smuggle plan), written per plan from wowf-ah-analysis data/carry.csv (Wuwei SPEC D-073)
+addons/Wuwei/Data/Carry.lua
 
 # StraightHook fish prices, same source (wowf-ah-analysis export-addon)
 addons/StraightHook/Data/Prices.lua
@@ -29,3 +31,5 @@ addons/Athanor/Data/Ladder.lua
 # Appraiser exit values, same source (wowf-analysis export-addon, appraise.py; Appraiser SPEC data contract)
 addons/Appraiser/Data/Values.lua
 addons/Appraiser/Data/Values.lua.tmp
+# the carry plan (Appraiser D-012, the same list as Wuwei's)
+addons/Appraiser/Data/Carry.lua

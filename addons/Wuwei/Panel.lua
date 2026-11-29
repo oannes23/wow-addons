@@ -84,6 +84,14 @@ function Panel.StealRows(limit)
   local rows = {}
   local Plan, Steals = ns.Plan, ns.Steals
   for _, st in ipairs(Steals and Steals.Rows(limit or MAX_ROWS) or {}) do
+   if st.vendor then -- D-077: under the vendor price; the gain shown is per unit (the depth is in Blizzard's list)
+    rows[#rows + 1] = {
+      id = st.id, signal = "VENDOR", name = ItemName(st.id), steal = st,
+      rule = format(L["%s · vendor pays %s · +%s/u · %s listed"], Plan.Money(st.price), Plan.Money(st.vendor),
+        Plan.Money(st.margin), tostring(st.qty or "?")),
+      gain = st.margin / 10000, gainText = "+" .. Plan.Money(st.margin),
+    }
+   else
     local gain = ((st.net or st.fair) - st.price) / 10000 -- net at the resale house when the plan has it (D-050)
     local resale = Steals.ResaleText(st)
     local cpct, clabel = Steals.Confidence(st, Steals.ActiveHouse()) -- D-059
@@ -94,6 +102,7 @@ function Panel.StealRows(limit)
         .. " · |c" .. CONF_COLOR[clabel] .. format(L["conf %d%%"], cpct) .. "|r" .. (resale and (" · " .. resale) or ""),
       gain = gain, gainText = gain >= 1 and ("+" .. floor(gain) .. "g") or "",
     }
+   end
   end
   return rows
 end

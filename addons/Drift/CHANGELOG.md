@@ -1,0 +1,8 @@
+# Drift changelog
+
+## 0.1.0
+- First version: `/drift unlock` puts a teal drag strip on every open Blizzard window (character, spellbook, auction
+  house, mail, merchant, bank, quest, ...) and under the bags. Drag a strip to move the window, and right-click it to
+  reset that window. Positions are saved and re-applied every time Blizzard opens the window.
+- `/drift lock`, `/drift reset`, `/drift list`; also in the Orrery menu.
+- Protected windows opened in combat move into place when combat ends (no blocked-action errors).

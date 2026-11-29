@@ -115,6 +115,15 @@ def main() -> None:
     assert g.ItemDataExportDB.calendar.months == 13 and g.ItemDataExportDB.calendar.events[1].title == "Late"
     assert g.ItemDataExportDB.calendar.events[1].endTime is None  # incomplete CalendarTime -> no string
     g.step(5)
+
+    # 5. The Orrery row starts the same walk as /ide calendar (and shares its re-entry guard).
+    _, opts = base.menu(g)
+    opened = g.opened
+    n = len(g.printed)
+    opts["Dump the calendar"].run()
+    assert g.opened == opened + 1 and g.ItemDataExportDB.calendar.months == 13
+    opts["Dump the calendar"].run()
+    assert "already running" in base.said(g, n)
     print("ItemDataExport calendar harness: OK")
 
 

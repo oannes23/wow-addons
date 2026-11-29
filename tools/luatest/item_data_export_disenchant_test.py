@@ -208,6 +208,25 @@ def main() -> None:
     assert len(g.ItemDataExportDB.disenchants.rows) == 5000
     slash("de clear confirm")
     assert len(g.ItemDataExportDB.disenchants.rows) == 0
+
+    # 13. The Orrery toggle runs the same Command() as /ide de on|off: state, SavedVariables, chat line.
+    _, opts = base.menu(g)
+    row = opts["Disenchant logger"]
+    assert row.get() is True
+    n = len(g.printed)
+    row.set(False)
+    assert row.get() is False and g.ItemDataExportDB.disenchants.enabled is False
+    assert "disenchant logger OFF" in base.said(g, n)
+    g.sent(13262)
+    g.lockSlot(0, 3)
+    g.succeeded(13262)
+    g.setLoot(L("{ { type = 1, link = DUST, qty = 1 } }"))
+    g.fire("LOOT_READY", False)
+    assert len(g.ItemDataExportDB.disenchants.rows) == 0  # Apply() really stopped the logger
+    n = len(g.printed)
+    row.set(True)
+    assert row.get() is True and g.ItemDataExportDB.disenchants.enabled is True
+    assert "disenchant logger ON" in base.said(g, n)
     print("ItemDataExport disenchant harness: OK")
 
 

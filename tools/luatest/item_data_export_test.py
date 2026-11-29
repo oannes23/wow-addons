@@ -26,6 +26,8 @@ function CreateFrame() local f = { ev = {} } function f:RegisterEvent(e) self.ev
   function f:SetScript(_, fn) self.fn = fn end frames[#frames+1] = f return f end
 function fire(e, ...) for _, f in ipairs(frames) do if f.ev[e] then f.fn(f, e, ...) end end end
 SlashCmdList = {}
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 -- Server model: cached set; pending loads resolve on the next pump. 404 = nonexistent, 999 = never answers.
 cached = { [2589] = true }; pendingLoads = {}; requests = {}
 local NAMES = { [869] = "Dazzling Longsword", [2589] = "Linen Cloth", [3195] = "Barbaric Battle Axe" }
@@ -56,6 +58,17 @@ function pump() local p = pendingLoads; pendingLoads = {} for _, id in ipairs(p)
   if id == 404 then fire("ITEM_DATA_LOAD_RESULT", id, false) else cached[id] = true fire("ITEM_DATA_LOAD_RESULT", id, true) end end end
 function step(dt) now = now + (dt or 0.1) if ticker then ticker.fn() end pump() end
 """
+
+
+def menu(g):
+    """The one Orrery registration, as {label: option} (ADR 0003)."""
+    regs = list(g.REG.values())
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "ItemDataExport"
+    return regs[0].spec, {o.label: o for o in regs[0].spec.options.values()}
+
+
+def said(g, since=0):
+    return "\n".join(list(g.printed.values())[since:])
 
 
 def load(rt, ns, files):
@@ -105,6 +118,26 @@ def main() -> None:
     assert len(g.requests) == n_req and any("nothing to do" in p for p in g.printed.values())
     slash("reset confirm")
     assert len(list(g.ItemDataExportDB.results.keys())) == 0
+    # Orrery rows run the same Do() as /ide (ADR 0003 rule 3): same state, same chat lines.
+    spec, opts = menu(g)
+    assert list(opts) == ["Disenchant logger", "Start resolving items", "Stop resolving", "Dump the calendar",
+                          "Dump the open profession", "Print status"], list(opts)
+    assert opts["Disenchant logger"].get() is True  # no logger module loaded here: default on
+    n = len(g.printed)
+    opts["Start resolving items"].run()
+    assert "resolving 8 tuples" in said(g, n), said(g, n)
+    n = len(g.printed)
+    opts["Start resolving items"].run()
+    assert "already running" in said(g, n)
+    n = len(g.printed)
+    opts["Stop resolving"].run()
+    assert "stopped; /ide start resumes" in said(g, n) and g.ticker is None
+    n = len(g.printed)
+    opts["Print status"].run()
+    assert "input test (harness)" in said(g, n)
+    n = len(g.printed)
+    spec.open()
+    assert "input test (harness)" in said(g, n) and "/ide start | stop" in said(g, n)  # Open = /ide
     print("ItemDataExport harness: OK")
 
 

@@ -233,18 +233,13 @@ local function Status()
   ns.RunStatus()
 end
 
-EventUtil.ContinueOnAddOnLoaded(addonName, function()
-  InitDB()
-  if not ns.INPUT then Say(L["no Data/Pairs.lua: using the builtin smoke set"]) end
-end)
-
 local f = CreateFrame("Frame")
 f:RegisterEvent("ITEM_DATA_LOAD_RESULT")
 f:SetScript("OnEvent", function(_, _, itemID, success) OnItemLoaded(itemID, success) end)
 
-SLASH_ITEMDATAEXPORT1 = "/ide"
-SlashCmdList.ITEMDATAEXPORT = function(msg)
-  local cmd, arg, rest = (msg or ""):lower():match("^%s*(%S*)%s*(%S*)%s*(.-)%s*$")
+-- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
+local function Do(cmd, arg, rest)
+  cmd, arg, rest = cmd or "", arg or "", rest or ""
   if cmd == "start" then Start()
   elseif cmd == "stop" then Stop()
   elseif ns.RunCommand(cmd, arg, rest) then return
@@ -256,6 +251,38 @@ SlashCmdList.ITEMDATAEXPORT = function(msg)
     Say(L["results cleared"])
   else Status(); Say("/ide start | stop | status | reset confirm | " .. concat(ns.CommandHelp(), " | ")) end
 end
+
+SLASH_ITEMDATAEXPORT1 = "/ide"
+SlashCmdList.ITEMDATAEXPORT = function(msg)
+  Do((msg or ""):lower():match("^%s*(%S*)%s*(%S*)%s*(.-)%s*$"))
+end
+
+-- Orrery's menu (repo ADR 0003): every row runs the same Do() as the slash command.
+local function OrreryOptions()
+  return {
+    { type = "toggle", label = L["Disenchant logger"], tip = L["Logs what each disenchant yields, for the AH analysis."],
+      get = function() local d = ns.db and ns.db.disenchants return not d or d.enabled ~= false end,
+      set = function(v) Do("de", v and "on" or "off") end },
+    { type = "action", label = L["Start resolving items"], run = function() Do("start") end },
+    { type = "action", label = L["Stop resolving"], run = function() Do("stop") end },
+    { type = "action", label = L["Dump the calendar"], run = function() Do("calendar") end },
+    { type = "action", label = L["Dump the open profession"], run = function() Do("recipes") end,
+      tip = L["Open a profession window first."] },
+    { type = "action", label = L["Print status"], run = function() Do("status") end },
+  }
+end
+
+function ns.RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("") end })
+end
+
+-- After RegisterOrrery exists (the callback may run synchronously when the addon is already loaded).
+EventUtil.ContinueOnAddOnLoaded(addonName, function()
+  InitDB()
+  if not ns.INPUT then Say(L["no Data/Pairs.lua: using the builtin smoke set"]) end
+  ns.RegisterOrrery()
+end)
 
 function ItemDataExport_OnCompartmentClick()
   SlashCmdList.ITEMDATAEXPORT("")

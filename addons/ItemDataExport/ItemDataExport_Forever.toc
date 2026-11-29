@@ -2,9 +2,10 @@
 ## Title: ItemDataExport
 ## Notes: Dev tool: exports client truth to SavedVariables for offline AH analysis: item tuples, holiday calendar, profession recipes, disenchant outcomes
 ## Author: oannes23
-## Version: 0.2.0
+## Version: 0.3.0
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## SavedVariables: ItemDataExportDB
+## OptionalDeps: Orrery
 ## AddonCompartmentFunc: ItemDataExport_OnCompartmentClick
 
 Locales\enUS.lua

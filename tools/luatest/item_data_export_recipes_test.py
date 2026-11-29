@@ -183,6 +183,18 @@ def main() -> None:
     # 8. Status line.
     slash("status")
     assert g.said("recipes: 4 stored, 2 professions")
+
+    # 9. The Orrery row dumps the open profession exactly as /ide recipes.
+    _, opts = base.menu(g)
+    g.open = 197
+    g.printed = rt.eval("{}")
+    opts["Dump the open profession"].run()
+    assert g.said("recipes: Tailoring"), list(g.printed.values())
+    assert g.ItemDataExportDB.recipes.professions[197].recipes == 2
+    g.open = None
+    g.printed = rt.eval("{}")
+    opts["Dump the open profession"].run()
+    assert g.said("no profession window open")
     print("ItemDataExport recipes harness: OK")
 
 

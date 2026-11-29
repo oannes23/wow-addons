@@ -69,6 +69,9 @@ end
 -- One Bags row for an item: tag, name and count, then what to do with it.
 function Panel.BagRow(id, r, v)
   local tag, color = ns.Inventory.Tag(v)
+  local plan = ns.Tags and ns.Tags.Carry and ns.Tags.Carry()
+  local entry = plan and plan[id]
+  if entry then tag, color = ns.Tags.CARRY_TEXT, ns.Tags.CARRY_COLOR end -- D-012
   local head = format("%s %s%s", tag and C(color, format("[%s]", tag)) or "   ", ItemText(id, r), r.n > 1 and format(" ×%d", r.n) or "")
   local d
   if not v then
@@ -83,6 +86,10 @@ function Panel.BagRow(id, r, v)
   if v and v.be then -- D-010: how close the AH is
     d = d .. C(GREY, " · " .. format(L["AH at %s if %d%%+ sell (now %d%%)"], L[Value.HOUSE[v.beHouse] or "?"],
                                      floor(v.be * 100 + 0.5), floor((v.beNow or 0) * 100 + 0.5)))
+  end
+  if entry and entry.ask then -- the line's sell house (Wuwei D-079; blank = Blackwater)
+    local to = ({ [114] = "Horde", [111] = "Alliance" })[tonumber(entry.to)] or "BW"
+    d = C(GOLD, format(L["plan: post at %s %s"], L[to], Money(entry.ask))) .. " · " .. d
   end
   return head .. "  " .. d
 end
@@ -101,6 +108,9 @@ function Panel.BagLines(bag)
   end
   local footer = format(L["AH %s · DE %s · vendor %s · keep %d"], Money(sums.ah), Money(sums.de), Money(sums.vendor), keep)
   if #rows == 0 then rows[1] = C(GREY, L["Your bags are empty (or not scanned yet)."]) end
+  local stale = false
+  if ns.Tags and ns.Tags.Carry then stale = select(2, ns.Tags.Carry()) end -- (an `and` chain would drop return 2)
+  if stale then footer = footer .. C(GREY, " · " .. L["plan list stale"]) end
   return rows, footer
 end
 

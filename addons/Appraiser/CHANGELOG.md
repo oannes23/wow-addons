@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+- The `$$$` tag and glow follow edits made in Wuwei's carry list window (Wuwei D-082): added items glow at once, removed ones stop.
+
+## 0.4.0
+- **Carry-plan items stand out in your bags** (SPEC D-012). Anything on the current smuggle plan shows a gold `$$$` where the AH/BW/DE/V/K tag was, plus a soft gold glow on the slot. The Bags window adds `plan: post at BW <ask>` to the row. The list comes from the same export as Wuwei's carry list, and it's ignored once it's more than 36 h old. `/appraiser tags off` hides both the tag and the glow.
+
+## 0.3.0 (2026-11-24)
+- **Orrery menu:** with the Orrery addon installed, Appraiser's settings are on its minimap menu: bag tags and the reward chat line as toggles, the three window tabs, and a new-session button. Each one does exactly what the matching `/appraiser` command does, chat line included. Without Orrery nothing changes.
+
 ## 0.2.0 (2026-11-20)
 - **How close is the AH?** A tag with a `*` (`V*`, `DE*`, `K*`) means the auction house would beat that choice if a bit more of your listings sold. The Bags row says where and how much, e.g. "AH at Blackwater if 40%+ sell (now 37%)". Shown only when it would take 60 % or less.
 - AH values now use each auction house's own sell-through, worked out from your own sold and expired auction mail, instead of one fixed guess for both. Cheap patterns and trade goods that sell for more than the vendor pays are no longer sent to the vendor just because of that guess.

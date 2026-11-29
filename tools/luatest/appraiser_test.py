@@ -63,6 +63,8 @@ function hooksecurefunc(a, b, c)
   local orig = t[name]
   t[name] = function(...) local r = { orig(...) } fn(...) return unpack(r) end
 end
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 selfLoaded = {}
 EventUtil = { ContinueOnAddOnLoaded = function(name, fn)
   if name == "Appraiser" then selfLoaded[#selfLoaded+1] = fn else fn() end end }
@@ -585,6 +587,43 @@ def test_bag_scan_tags_and_panel():
     assert ns.db.chars["Oannes Pazuzu - Camelot"] is not None and "playing" in g.printed[len(g.printed)]
 
 
+def test_orrery_menu_runs_the_slash_paths():
+    """ADR 0003 rule 3: every Orrery row runs the same Do() as /appraiser: same state, same chat line."""
+    rt, ns, g = boot()
+    regs = list(g.REG.values())
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Appraiser"
+    opts = {o.label: o for o in regs[0].spec.options.values()}
+    assert list(opts) == ["Bag tags", "Reward chat line", "Window: bags", "Window: net worth", "Window: session",
+                          "New session"], list(opts)
+    assert opts["Bag tags"].get() is True and opts["Reward chat line"].get() is True
+
+    def said(n):
+        return "\n".join(list(g.printed.values())[n:])
+
+    n = len(g.printed)
+    opts["Bag tags"].set(False)
+    assert ns.db.tags is False and opts["Bag tags"].get() is False and "bag tags off" in said(n)
+    n = len(g.printed)
+    opts["Bag tags"].set(True)
+    assert ns.db.tags is True and "bag tags on" in said(n)
+    n = len(g.printed)
+    opts["Reward chat line"].set(False)
+    assert ns.db.questChat is False and opts["Reward chat line"].get() is False and "reward chat line off" in said(n)
+    n = len(g.printed)
+    opts["Reward chat line"].set(True)
+    assert ns.db.questChat is True and "reward chat line on" in said(n)
+    for label, tab in (("Window: net worth", "worth"), ("Window: session", "session"), ("Window: bags", "bags")):
+        opts[label].run()
+        assert ns.Panel.frame.shown and ns.db.tab == tab, label
+    before = ns.session
+    n = len(g.printed)
+    opts["New session"].run()
+    assert not g.rawequal(ns.session, before) and "new session started" in said(n)
+    shown = ns.Panel.frame.shown
+    regs[0].spec.open()  # Open = /appraiser (window toggle)
+    assert ns.Panel.frame.shown != shown
+
+
 def test_one_scan_per_burst():
     """SPEC performance: bag and equipment events in one frame share one scan; what you wear is read once per scan;
     usability is asked only for gear and consumables."""
@@ -897,11 +936,86 @@ def test_generated_values_smoke():
     print(f"generated values: {n} items decode")  # counts per exit kind would describe private data
 
 
+
+def test_carry_plan_tag_and_glow():
+    """D-012: items on the carry plan show $$$ in gold and a gold glow; bound slots keep their verdict; stale lists are ignored."""
+    rt, ns, g = boot(login=False)
+    g.contents[0] = rt.eval("""{ size = 3,
+      [1] = { itemID = 100, stackCount = 10 }, [2] = { itemID = 500, stackCount = 3 },
+      [3] = { itemID = 100, stackCount = 2, isBound = true } }""")
+    g.fire("PLAYER_ENTERING_WORLD", True, False)
+    rt.execute("CARRY_FOR = ...", ns)
+    rt.execute("""CARRY_FOR.CARRY = { generated = "x", generatedAt = serverTime - 3600,
+      items = { { id = 100, qty = 1, ask = 123456 } } }""")
+    cb = g.ContainerFrameCombinedBags
+    cb.buttons = rt.table(g.MakeButton("item", 1, 0), g.MakeButton("item", 2, 0), g.MakeButton("item", 3, 0))
+    cb.UpdateItems(cb)
+    o1 = list(g.overlaysOf(cb.buttons[1]).values())[0]
+    assert strip(o1.text.text) == "$$$" and "ffffd100" in o1.text.text, o1.text.text
+    assert g.rawget(o1, "glow") and o1.glow.shown
+    o2 = list(g.overlaysOf(cb.buttons[2]).values())[0]
+    assert strip(o2.text.text) == "V" and not g.rawget(o2, "glow")                      # not on the plan: its verdict, no glow
+    o3 = list(g.overlaysOf(cb.buttons[3]).values())[0]
+    assert strip(o3.text.text) == "V" and not g.rawget(o3, "glow")                      # soulbound slot of a plan item: can't post
+    rows, footer = ns.Panel.BagLines(ns.bag)
+    row = [strip(r) for r in rows.values() if "plan: post at BW" in strip(r)]
+    assert len(row) == 1 and row[0].startswith("[$$$]") and "plan: post at BW 12g 34s" in row[0], row
+    g.SlashCmdList.APPRAISER("tags off")
+    assert o1.shown is False
+    g.SlashCmdList.APPRAISER("tags on")
+    g.serverTime = g.serverTime + 36 * 3600                                # the list goes stale: glow and $$$ drop
+    cb.UpdateItems(cb)
+    assert strip(o1.text.text) == "BW" and o1.glow.shown is False
+    rows, footer = ns.Panel.BagLines(ns.bag)
+    assert "plan list stale" in strip(footer)
+
+
+def test_carry_edits_overlay():
+    """Wuwei D-082: WuweiDB.carryEdits (another addon's saved variable: untrusted) adds and removes carry items; edits at or
+    before the list's editsThrough are ignored; junk entries never raise; the cached set follows the edits."""
+    rt, ns, g = boot(login=False)
+    rt.execute("CARRY_FOR = ...", ns)
+    rt.execute("""CARRY_FOR.CARRY = { generated = "x", generatedAt = serverTime - 3600,
+      items = { { id = 100, qty = 1, ask = 1 }, { id = 200, qty = 1, ask = 1 } } }""")
+    first = lambda r: r[0] if isinstance(r, tuple) else r
+    ids = lambda: sorted(int(k) for k in (first(ns.Tags.Carry()) or {}).keys())
+    assert ids() == [100, 200]
+    rt.execute("WuweiDB = { carryEdits = { [300] = { ts = serverTime - 60, added = true }, [100] = { ts = serverTime - 50, removed = true } } }")
+    assert ids() == [200, 300]                                                    # signature changed: set rebuilt
+    rt.execute("WuweiDB.carryEdits[400] = { ts = serverTime - 10, added = true }")
+    assert ids() == [200, 300, 400]
+    rt.execute("WuweiDB.carryEdits[100].removed = nil")                           # same count and newest ts: edits are cheap-signed
+    rt.execute("WuweiDB.carryEdits[100].ts = serverTime - 5")
+    assert ids() == [100, 200, 300, 400]
+    # editsThrough: edits at or before it were merged into the export
+    rt.execute("CARRY_FOR.CARRY.editsThrough = serverTime - 10")
+    assert ids() == [100, 200]
+    rt.execute("CARRY_FOR.CARRY.editsThrough = nil")
+    # untrusted shapes: wrong types, junk ids, junk ts, non-tables
+    rt.execute("""WuweiDB.carryEdits = { [500] = "x", ["y"] = { ts = serverTime, added = true }, [600] = { ts = "now", added = true },
+      [700] = { ts = serverTime, added = "yes" }, [800] = { ts = serverTime, removed = 1 }, [200] = { ts = 0/0, removed = true } }""")
+    assert ids() == [100, 200]
+    rt.execute("WuweiDB.carryEdits = 5")
+    assert ids() == [100, 200]
+    rt.execute("WuweiDB = nil")
+    assert ids() == [100, 200]
+    # a hand edit refreshes a stale list's age; no list at all but a live add still works
+    rt.execute("CARRY_FOR.CARRY.generatedAt = serverTime - 40 * 3600")
+    assert first(ns.Tags.Carry()) is None
+    rt.execute("WuweiDB = { carryEdits = { [900] = { ts = serverTime - 60, added = true } } }")
+    assert ids() == [100, 200, 900]
+    rt.execute("CARRY_FOR.CARRY = nil")
+    assert ids() == [900]
+    rt.execute("WuweiDB = nil")
+    assert first(ns.Tags.Carry()) is None
+
+
 TESTS = [test_value_exits_and_caps, test_post_deposit_minimum, test_value_disenchant_gate_and_binding, test_verdicts,
          test_net_worth_parts_share_one_cap, test_all_characters_valued_together, test_upgrades,
          test_bag_scan_tags_and_panel, test_sell_through_break_even, test_one_scan_per_burst, test_snapshots_bank_mail_auctions,
          test_earnings_and_transfer_gate, test_reward_picker, test_secret_guards, test_enchanting_skill_and_context,
-         test_static_no_actions_and_secret_order, test_without_price_data]
+         test_static_no_actions_and_secret_order, test_without_price_data,
+         test_orrery_menu_runs_the_slash_paths, test_carry_plan_tag_and_glow, test_carry_edits_overlay]
 
 # Every safety guard, broken one at a time in memory. The suite must fail on each.
 MUTANTS = [
@@ -973,7 +1087,9 @@ MUTANTS = [
     ("keyring rescans", "Tags.lua", "if show and b and scanned[b] and bag then", "if show and b and bag then"),
     ("API per slot on a fresh scan", "Tags.lua", "if bag.stale then", "if true then"),
     ("stale slots not checked", "Tags.lua", "if bag.stale then", "if false then"),
-    ("soulbound slot tag", "Tags.lua", "if v and v.bound and bag.bound and bag.bound[b] and bag.bound[b][s] then v = v.bound end", ""),
+    ("soulbound slot tag", "Tags.lua", "if v and v.bound and boundSlot then v = v.bound end", ""),
+    ("carry glow on a soulbound slot", "Tags.lua", "if carry and carry[id] and not boundSlot then", "if carry and carry[id] then"),
+    ("stale carry list honoured", "Tags.lua", "if not at or not now or now - at > Tags.CARRY_STALE then return nil, true end", ""),
     ("worn not cached", "Gear.lua", "  if w == nil then\n", "  if true then\n"),
     ("two-hander vs unknown hand", "Gear.lua", "if type(w.ilvl) ~= \"number\" then return nil end", "if type(w.ilvl) ~= \"number\" then return cand.ilvl, true end"),
     ("dual-wield weaker hand", "Gear.lua", "if oh and OFF_WEAPON[oh.equipLoc] then slots = { 16, 17 } end", ""),
@@ -982,6 +1098,8 @@ MUTANTS = [
     ("auctions without the AH open", "Core.lua", "if not ns.Session.open.ah then return end", ""),
     ("empty first list trusted", "Core.lua", "if n == 0 and ah.updates == 1 then return end", ""),
     ("auctions not per house", "Core.lua", "rec.auctions[h] = { at = Now(), rows = rows }", "rec.auctions = { [117] = { at = Now(), rows = rows } }"),
+    ("orrery tags row bypasses the slash path", "Core.lua", 'set = function(v) Do("tags", v and "on" or "off") end', "set = function(v) ns.db.tags = v end"),
+    ("orrery session row bypasses the slash path", "Core.lua", 'run = function() Do("newsession") end', "run = function() end"),
     ("updates not coalesced", "Core.lua", "  if updatePending then return end\n", ""),
     ("forget yourself", "Core.lua", "if key == ns.me then return Say(L[\"that is the character you are playing\"]) end", ""),
     ("no key, no storage", "Core.lua", "  if not name or name == \"\" then return nil end\n", "  if not name then name = \"?\" end\n"),

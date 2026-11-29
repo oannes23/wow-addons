@@ -273,6 +273,7 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   InitDB()
   for e in pairs(WINDOWS) do pcall(events.RegisterEvent, events, e) end
   for e in pairs(handlers) do pcall(events.RegisterEvent, events, e) end
+  ns.RegisterOrrery()
 end)
 
 local function ItemFromLink(s)
@@ -299,13 +300,11 @@ function ns.FindChar(arg)
   return nil, hits
 end
 
-SLASH_APPRAISER1 = "/appraiser"
-SlashCmdList.APPRAISER = function(msg)
+-- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
+local function Do(cmd, arg)
   local db = ns.db
   if not db then return end
-  msg = type(msg) == "string" and msg or ""
-  local cmd, arg = msg:match("^%s*(%S*)%s*(.-)%s*$")
-  cmd = (cmd or ""):lower()
+  cmd, arg = (cmd or ""):lower(), arg or ""
   if cmd == "" then
     ns.Panel.Toggle()
   elseif cmd == "bags" or cmd == "worth" or cmd == "session" then
@@ -346,6 +345,34 @@ SlashCmdList.APPRAISER = function(msg)
   else
     Usage()
   end
+end
+
+SLASH_APPRAISER1 = "/appraiser"
+SlashCmdList.APPRAISER = function(msg)
+  msg = type(msg) == "string" and msg or ""
+  Do(msg:match("^%s*(%S*)%s*(.-)%s*$"))
+end
+
+-- Orrery's menu (repo ADR 0003): every row runs the same Do() as the slash command.
+local function OrreryOptions()
+  local db = ns.db
+  return {
+    { type = "toggle", label = L["Bag tags"], get = function() return db.tags end,
+      set = function(v) Do("tags", v and "on" or "off") end, tip = L["A small value label on each bag slot."] },
+    { type = "toggle", label = L["Reward chat line"], get = function() return db.questChat end,
+      set = function(v) Do("quest", v and "on" or "off") end,
+      tip = L["One chat line naming the best pick on a quest reward page."] },
+    { type = "action", label = L["Window: bags"], run = function() Do("bags") end },
+    { type = "action", label = L["Window: net worth"], run = function() Do("worth") end },
+    { type = "action", label = L["Window: session"], run = function() Do("session") end },
+    { type = "action", label = L["New session"], run = function() Do("newsession") end,
+      tip = L["Restart the gold-per-hour session from now."] },
+  }
+end
+
+function ns.RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("") end })
 end
 
 function Appraiser_OnCompartmentClick()

@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Augur
+## Notes: Tooltips at the cursor with depth on demand: a glance by default, Shift for detail, Alt for IDs; our market data and other addons' lines in one place.
+## Author: oannes23
+## Version: 0.1.0
+## IconTexture: Interface\Icons\Spell_Holy_MindVision
+## SavedVariables: AugurDB
+## OptionalDeps: Orrery
+## AddonCompartmentFunc: Augur_OnCompartmentClick
+## X-Website: https://github.com/oannes23/wow-addons/tree/main/addons/Augur
+
+Locales\enUS.lua
+Providers.lua
+Builtins.lua
+Anchor.lua
+Core.lua

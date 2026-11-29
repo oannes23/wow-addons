@@ -128,3 +128,10 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Rule: never write a Blizzard input from inside a hook its own writes trigger. Defer the write (`C_Timer.After(0)`),
   re-read the state when it runs, and check that the data you read belongs to the current selection. In the mock, make
   the input's setter fire the hook once per box, so the test can reproduce the clobber.
+
+## P-023 · `CachePendingPost` runs only when a post needs confirmation (2026-11-29)
+- Symptom: Wuwei's D-085 deposit capture never fired on Forever. Of 305 post rows (11-15 to 11-29, Wuwei 0.20.1 included, both houses, commodities and gear) every one had `src = "OWNED_AUCTIONS_UPDATED"`, `inferred = true` and no `deposit`; none came from `AUCTION_HOUSE_AUCTION_CREATED`.
+- Cause: the hook was on `CachePendingPost`, on the assumption that Blizzard calls it after a successful post. `StartPost` (`Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseCommoditiesSellFrame.lua:117`, `...ItemSellFrame.lua:489`) is `if not C_AuctionHouse.PostCommodity(...) then self:ClearPost() else self:CachePendingPost(...) end`, and `PostCommodity` / `PostItem` return `needsConfirmation`. A plain post returns false and goes straight to `ClearPost`, so `CachePendingPost` only runs for the warning-dialog case. No Camelot override of the sell frames exists. [SRC]
+- Also: `AUCTION_HOUSE_AUCTION_CREATED(auctionID)` does exist on Forever (SynchronousEvent, "not used in the base UI"), so the event side was fine; only the cached context was missing.
+- Rule: hook `StartPost`, which always runs. A post-hook on it sees the arguments but the frame is already cleared (`ClearPost` empties the item), so compute from the arguments (`CalculateCommodityDeposit(itemID, duration, quantity)`, `CalculateItemDeposit(ItemLocation, duration, quantity)`), not from frame getters. Expire the cached post (a refused post never produces the event). Before trusting a "Blizzard calls X after Y" hook, read the call site, and check a real ledger for rows from the hook's path.
+

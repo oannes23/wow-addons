@@ -21,6 +21,8 @@ addons/Wuwei/Data/Prices.lua
 addons/Wuwei/Data/Uses.lua
 # Wuwei carry list (the smuggle plan), written per plan from wowf-ah-analysis data/carry.csv (Wuwei SPEC D-073)
 addons/Wuwei/Data/Carry.lua
+# Wuwei snipe candidates (vendor-profit list and common materials), same source (Wuwei SPEC D-094)
+addons/Wuwei/Data/Snipes.lua
 
 # StraightHook fish prices, same source (wowf-ah-analysis export-addon)
 addons/StraightHook/Data/Prices.lua

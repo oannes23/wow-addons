@@ -87,3 +87,4 @@ Past reference: launch 2026-11-04 3pm PST (23:00 UTC), beta from 2026-09-17 (OFF
 - warcraft.wiki.gg: AI-crawler UAs blocked; `*` allowed. We treat that as a block for automated use. wago.tools: only `/api/`, `/llms.txt`, `/apis`, `/db2/*/csv`.
 - GitHub: use conditional GET (If-None-Match); atom feeds fine.
 - Reddit: robots blocks all; Wowhead: robots blocks us; Icy Veins/metaforge: Cloudflare challenge (do not circumvent).
+- forever.warcraftdb.com (Forever game database): robots.txt `User-agent: * / Allow: /` (checked 2026-11-28). A Vue app over a JSON API: `/api/data/node/<type>/<id>` and `/api/data/node/<type>/<id>/tab/<slug>?page=N` (e.g. `instance/1/tab/loot` gives Forever's per-boss loot list with item IDs, quality, item level and required level). Sitemaps list ids per type (`/sitemap/instance.xml`, `item.xml`, `npc.xml`). No drop rates. Fetch politely (1 request/s).

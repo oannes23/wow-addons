@@ -95,3 +95,36 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Symptom: Wuwei 0.8.0's harness passed with the `issecretvalue` guard removed from `Vendor.lua`'s `Num` (a mutation check survived).
 - Cause [SRC: lupa harness]: the `newproxy` secret mock overrides the global `type` so a secret reports "number"/"string". The addon's files upvalue `type` at load time, so a mock executed after boot never reaches them: a secret then reads as `userdata`, and the type check rejects it before the missing secret test can matter.
 - Rule: load secret mocks **before** the addon files (`boot(extra=...)`), and mutation-check each secret guard; a surviving guard mutant usually means the mock isn't in effect.
+
+## P-020 · `cond and nil or x` is always `x` in Lua (2026-11-24)
+- Symptom: Helm's legend printed "Bar 1 #4" on top of every bar icon (in-game screenshot). The harness passed: it checked
+  that the icon was shown, never that the text was empty.
+- Cause [SRC]: `text = hasIcon and nil or Label(cmd)`. Lua's `a and b or c` idiom works only when `b` is truthy. With
+  `b = nil` it falls through to `c` every time.
+- Rule: never put `nil` or `false` in the middle slot. Use `if not icon then text = Label(cmd) end`. When a value is
+  meant to be absent, the test asserts that it is absent (`== ""` / `is None`), not only that the alternative is
+  present.
+
+## P-021 · A UI that edits a proxy of a Blizzard system wrote the real system (2026-11-24)
+- Helm's legend shows what pad keys press on the action bars. Edit mode's drag-and-drop called `PlaceAction` on those
+  slots, so every drop rearranged the owner's real keyboard bars. That broke the addon's founding rule (D-001: "don't
+  mess up my bars"), and nothing could undo it. The tests passed, because they asserted that `PlaceAction` was
+  called.
+- Rule: before building an editor, write down what it may **write**: which persistent player state (bars, bindings,
+  CVars, macros, Edit Mode layouts) it touches. If it touches anything the spec protects, store the data in the
+  addon instead. Make the protected writes forbidden calls in the mock, and assert zero of them.
+- When a feature writes shared player state, say so in plain words before the owner tries it in game ("this changes
+  your keyboard bars too"). Don't bury it in "it goes onto the bar slot".
+
+
+## P-022 · Writing a Blizzard money input from its own change hook gets overwritten (2026-11-28)
+- `LargeMoneyInputFrame:SetAmount` writes the copper, silver and gold boxes in turn. Each box's `OnTextChanged` fires
+  the owner's callback synchronously: for the AH sell frames that is `UpdatePostState`
+  (Blizzard_MoneyFrame/Shared/MoneyInputFrame.lua:37, :101). An addon that post-hooks `UpdatePostState` and calls
+  `PriceInput:SetAmount` there runs in the middle of Blizzard's write. Blizzard's remaining boxes then land over it.
+  Wuwei 0.14.0's carry fill worked once per `/reload` and was clobbered on every later item (Wuwei D-075).
+- Also: the item sell frame sets `listDisplayedItemKey` only after its base `SetItem`, so a hook running during the
+  pick still sees the previous item's key and search results.
+- Rule: never write a Blizzard input from inside a hook its own writes trigger. Defer the write (`C_Timer.After(0)`),
+  re-read the state when it runs, and check that the data you read belongs to the current selection. In the mock, make
+  the input's setter fire the hook once per box, so the test can reproduce the clobber.

@@ -11,8 +11,10 @@ Target: **World of Warcraft: Forever** (codename Camelot, `WOW_PROJECT_ID` 18, c
 | [secret-values.md](secret-values.md) | Designing anything that touches combat, units, auras, cooldowns, chat |
 | [forever-vs-mainline.md](forever-vs-mainline.md) | Porting Retail code or anchoring to Blizzard frames. Spec/rank/talent assumptions |
 | [spatial-apis.md](spatial-apis.md) | Anything involving positions, distance, facing, map/minimap drawing |
+| [tooltips.md](tooltips.md) | Hooking, anchoring or adding lines to tooltips; which tooltip addons we can reuse |
 | [auction-house.md](auction-house.md) | AH market structure, addon/API data access, tooling status, economic prior art |
 | [quest-tracker.md](quest-tracker.md) | Quest log, watch list, objective tracker ordering and anchors |
+| [dungeons.md](dungeons.md) | Forever dungeons: list, instance cap, loot facts (dungeon gear soulbound in practice, Blueprint bosses), loot data source |
 | [professions.md](professions.md) | Profession skill-ups: recipe colours from DB2, learn levels, trainer tiers, disenchanting, vendor reagents |
 | [calendar.md](calendar.md) | Reading the in-game calendar (holidays, raid resets): global month state, event types |
 | [toc-and-loading.md](toc-and-loading.md) | Creating an addon. TOC, lifecycle, SavedVariables, settings |

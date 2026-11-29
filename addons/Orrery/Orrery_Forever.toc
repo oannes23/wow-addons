@@ -1,0 +1,15 @@
+## Interface: 16001
+## Title: Orrery
+## Notes: A minimap-rim button that opens a menu of all our addons and their settings
+## Author: oannes23
+## Version: 0.1.0
+## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
+## SavedVariables: OrreryDB
+## AddonCompartmentFunc: Orrery_OnCompartmentClick
+## X-Website: https://github.com/oannes23/wow-addons/tree/main/addons/Orrery
+
+Locales\enUS.lua
+Registry.lua
+Menu.lua
+Button.lua
+Core.lua

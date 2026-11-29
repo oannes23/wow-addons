@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.0
+- Settings in the **Orrery** minimap menu (SPEC D-004): a "Collecting names" toggle and a "Show counts" action. They run the same code as `/headcount on|off` and `/headcount`, so the chat line is identical. Clearing the list stays a slash command. Without Orrery nothing changes.
+
 ## 0.1.1
 - **Fixes Lua errors inside dungeons** (SPEC D-003). In an instance the game can hide a player's name, guild or chat name as a "secret", and Headcount 0.1.0 compared it before checking, which is an error. Hidden values are now skipped quietly, as intended.
 

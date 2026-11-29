@@ -156,7 +156,6 @@ local function OnLogin()
   for _, e in ipairs(EVENTS) do frame:RegisterEvent(e) end
 end
 
-EventUtil.ContinueOnAddOnLoaded(addonName, InitDB)
 EventUtil.ContinueOnPlayerLogin(OnLogin)
 
 function Headcount.StatusLine()
@@ -173,15 +172,38 @@ function Headcount.StatusLine()
     db.enabled and "" or L[" · paused"])
 end
 
-SLASH_HEADCOUNT1 = "/headcount"
-SlashCmdList.HEADCOUNT = function(msg)
-  msg = (msg or ""):lower():match("^%s*(.-)%s*$")
-  if msg == "off" then ns.db.enabled = false
-  elseif msg == "on" then ns.db.enabled = true
-  elseif msg == "clear" then ns.db.names, ns.db.guilds = {}, {}; counts.names, counts.guilds = 0, 0
-  elseif msg ~= "" then print(L["usage: /headcount [on | off | clear]"]) return end
+-- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
+local function Do(cmd)
+  if cmd == "off" then ns.db.enabled = false
+  elseif cmd == "on" then ns.db.enabled = true
+  elseif cmd == "clear" then ns.db.names, ns.db.guilds = {}, {}; counts.names, counts.guilds = 0, 0
+  elseif cmd ~= "" then print(L["usage: /headcount [on | off | clear]"]) return end
   print(Headcount.StatusLine())
 end
+
+SLASH_HEADCOUNT1 = "/headcount"
+SlashCmdList.HEADCOUNT = function(msg)
+  Do((msg or ""):lower():match("^%s*(.-)%s*$"))
+end
+
+-- Orrery's menu (repo ADR 0003). "clear" stays slash-only: it deletes the collected list.
+local function OrreryOptions()
+  return {
+    { type = "toggle", label = L["Collecting names"], get = function() return ns.db.enabled end,
+      set = function(v) Do(v and "on" or "off") end, tip = L["Off pauses the census; the saved list is kept."] },
+    { type = "action", label = L["Show counts"], run = function() Do("") end },
+  }
+end
+
+local function RegisterOrrery()
+  EventRegistry:TriggerEvent("Orrery.Register", { addon = addonName, options = OrreryOptions(),
+    open = function() Do("") end })
+end
+
+EventUtil.ContinueOnAddOnLoaded(addonName, function()
+  InitDB()
+  RegisterOrrery()
+end)
 
 function Headcount_OnCompartmentClick()
   SlashCmdList.HEADCOUNT("")

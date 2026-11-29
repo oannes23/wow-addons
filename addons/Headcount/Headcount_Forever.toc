@@ -2,8 +2,9 @@
 ## Title: Headcount
 ## Notes: Passively notes player names you see (nameplates, mouseover, public chat, /who) as census seeds for the private population sampler
 ## Author: oannes23
-## Version: 0.1.1
+## Version: 0.2.0
 ## IconTexture: Interface\Icons\INV_Misc_QuestionMark
+## OptionalDeps: Orrery
 ## SavedVariables: HeadcountDB
 ## AddonCompartmentFunc: Headcount_OnCompartmentClick
 

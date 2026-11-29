@@ -48,6 +48,8 @@ local loaded, login
 EventUtil = { ContinueOnAddOnLoaded = function(_, f) loaded = f end, ContinueOnPlayerLogin = function(f) login = f end }
 function boot() loaded() login() end
 SlashCmdList = {}
+REG = {}
+EventRegistry = { TriggerEvent = function(self, e, spec) REG[#REG + 1] = { e = e, spec = spec } end }
 """
 
 
@@ -111,7 +113,35 @@ def main():
     assert "1 names, 0 guilds" in ns2.Headcount.StatusLine()
     secret_cases()
     secret_order()
+    orrery_menu()
     print("Headcount harness: OK")
+
+
+def orrery_menu():
+    """Orrery rows run the slash paths (repo ADR 0003, rule 3): same state, same chat line."""
+    rt, g, ns = runtime()
+    regs = list(g.REG.values())
+    assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Headcount"
+    opts = {o.label: o for o in regs[0].spec.options.values()}
+    assert list(opts) == ["Collecting names", "Show counts"], list(opts)
+    assert opts["Collecting names"].get() is True
+    ns.Headcount.Note("PlayerA SurnameA", "np")
+    n = len(g.printed)
+    opts["Collecting names"].set(False)
+    assert g.HeadcountDB.enabled is False and len(g.printed) == n + 1 and "paused" in g.printed[n + 1]
+    paused = g.printed[n + 1]
+    g.SlashCmdList.HEADCOUNT("off")
+    assert g.printed[len(g.printed)] == paused                       # same line as /headcount off
+    opts["Collecting names"].set(True)
+    assert g.HeadcountDB.enabled is True and "paused" not in g.printed[len(g.printed)]
+    n = len(g.printed)
+    opts["Show counts"].run()
+    line = g.printed[n + 1]
+    g.SlashCmdList.HEADCOUNT("")
+    assert "1 names" in line and g.printed[n + 2] == line
+    regs[0].spec.open()
+    assert g.printed[len(g.printed)] == line                         # Open = /headcount
+    assert "clear" not in str(list(opts))                            # the destructive command stays slash-only
 
 
 def secret_cases():
@@ -132,12 +162,12 @@ def secret_cases():
 
 
 def secret_order():
-    """Static: the only comparisons with "" are the Str helper's (after its secret test) and the slash command's
+    """Static: the only comparisons with "" are the Str helper's (after its secret test) and the slash handler's
     (typed text). 0.1.0 compared names before testing them and errored in Wailing Caverns."""
     src = (ROOT / "Core.lua").read_text().splitlines()
     bad = [(i + 1, l.strip()) for i, l in enumerate(src)
            if ('== ""' in l or '~= ""' in l) and not l.lstrip().startswith("--")
-           and "if Secret(v) or type(v)" not in l and "msg ~= \"\"" not in l]
+           and "if Secret(v) or type(v)" not in l and "cmd ~= \"\"" not in l]
     assert not bad, bad
 
 

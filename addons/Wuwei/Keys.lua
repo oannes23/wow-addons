@@ -236,6 +236,29 @@ local function BuildBanner()
   f.step = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   f.step:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -22)
   f.step:SetWidth(504)
+  -- D-092: the snipe rate gauge: our searches in the last 60 s against the throttle limit, and the session line
+  f.gauge = CreateFrame("StatusBar", nil, f)
+  f.gauge:SetSize(300, 10)
+  f.gauge:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 20)
+  f.gauge:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+  f.gauge:SetMinMaxValues(0, ns.Throttle and ns.Throttle.limit or 90)
+  f.gaugeBG = f.gauge:CreateTexture(nil, "BACKGROUND")
+  f.gaugeBG:SetAllPoints()
+  f.gaugeBG:SetColorTexture(0.2, 0.2, 0.2, 0.8)
+  f.gaugeText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  f.gaugeText:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 316, 18)
+  f.session = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  f.session:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 6)
+  f.session:SetWidth(504)
+  f.gauge:Hide()
+  -- 1 s ticker while shown (the banner is shown only with the AH open): idle close, peak, redraw. Reads only.
+  local acc = 0
+  f:SetScript("OnUpdate", function(_, elapsed)
+    acc = acc + (elapsed or 0)
+    if acc < 1 then return end
+    acc = 0
+    if Keys.snipe and Keys.snipe.id then ns.SnipeLog.Tick() Banner.Refresh() end
+  end)
   f:Hide()
   return f
 end
@@ -246,6 +269,22 @@ function Banner.Refresh()
   local head, step = Keys.BannerText()
   f.head:SetText(head)
   f.step:SetText(step)
+  local Tele = ns.SnipeLog
+  if Keys.snipe and Keys.snipe.id and f.gauge then -- D-092
+    local used, limit = Tele.Used(), Tele.Limit()
+    local c = Tele.RGB[Tele.Level(used)]
+    f:SetSize(520, 84)
+    f.gauge:SetValue(used)
+    f.gauge:SetStatusBarColor(c[1], c[2], c[3])
+    f.gauge:Show()
+    f.gaugeText:SetText(format(L["%d/%d searches/min"], used, limit))
+    f.session:SetText(Tele.Current() and Tele.SessionLine() or "")
+  elseif f.gauge then
+    f:SetSize(520, 54)
+    f.gauge:Hide()
+    f.gaugeText:SetText("")
+    f.session:SetText("")
+  end
 end
 
 function Banner.Show()
@@ -484,7 +523,7 @@ function Wuwei_Skip() Keys.Skip() end
 -- price is never under vendor - 1c, and the inflation guard and a hand-set price don't stop those units.
 ----------------------------------------------------------------------------------------------------
 Keys.SNIPE = { WALL_MIN = 100, WALL_SHARE = 0.10, DISCOUNT = 0.80, MARGIN = 0.10, INFLATED = 1.2, FRESH = 2,
-  RETRY = 3, QUOTE_WAIT = 4, GOLD = 200000, LOG = 500, RELIST_HOURS = 8 }
+  RETRY = 3, QUOTE_WAIT = 4, GOLD = 200000, LOG = 5000, RELIST_HOURS = 8 }
 
 -- Chance an 8 h relist at the wall expires, from days of supply (units listed / units sold per day). [INFER] shape;
 -- our own faction-house sell-through is 66 % overall (invoices to 11-28), floor-priced deep commodities sell faster.
@@ -558,6 +597,7 @@ end
 
 function Keys.SnipeSet(id, fixed)
   Keys.SnipeReset()
+  if SN.id ~= id then ns.SnipeLog.Close() end -- D-092: a change of item (or snipe off) ends the session
   SN.id, SN.fixed = id, fixed
 end
 
@@ -582,28 +622,23 @@ function Keys.ParseMoney(t)
   return total
 end
 
-local function SnipeLog(j, bought)
-  local db = ns.db
-  if type(db.snipeLog) ~= "table" then db.snipeLog = {} end
-  local log = db.snipeLog
-  log[#log + 1] = { t = GetServerTime(), id = SN.id, wall = j and j.wall, max = j and j.max, avail = j and j.avail or 0,
-    listed = j and j.listed, bought = bought }
-  while #log > Keys.SNIPE.LOG do table.remove(log, 1) end
-end
-
 local function SnipeImpl()
-  if not AHOpen() then Say(L["Open the auction house first."]) return end
+  local Tele = ns.SnipeLog
+  Tele.Press(SN.id) -- D-092: every press counts, whatever it does
+  local function Wait(phase) Tele.Event("wait", SN.id, { phase = phase }) end
+  if not AHOpen() then Wait("blocked") Say(L["Open the auction house first."]) return end
   if not SN.id then Say(L["No snipe item: /wuwei snipe <item link or id>"]) return end
-  if S.phase ~= "idle" then Say(L["A play purchase is in progress; finish or Skip it first."]) return end
+  if S.phase ~= "idle" then Wait("blocked") Say(L["A play purchase is in progress; finish or Skip it first."]) return end
   local now = GetTime()
   if SN.phase == "purchasing" then
-    if now - (SN.purchasingAt or 0) < Keys.PURCHASE_WAIT then Say(L["Purchase sent; waiting for the server."]) return end
+    if now - (SN.purchasingAt or 0) < Keys.PURCHASE_WAIT then Wait("purchasing") Say(L["Purchase sent; waiting for the server."]) return end
     Keys.SnipeReset()
   end
   if SN.phase == "quoting" then
-    if now - (SN.quoteAt or 0) < Keys.SNIPE.QUOTE_WAIT then Say(L["Waiting for the price quote."]) return end
+    if now - (SN.quoteAt or 0) < Keys.SNIPE.QUOTE_WAIT then Wait("quoting") Say(L["Waiting for the price quote."]) return end
     CancelQuote() -- no quote came back in time: drop it so the next press starts clean
     ns.Ledger.EndBuy()
+    Tele.Event("timeout", SN.id, { qty = SN.qty })
     Keys.SnipeReset()
     return
   end
@@ -611,10 +646,12 @@ local function SnipeImpl()
     if SN.unit and SN.total and SN.total <= SN.max * SN.qty then
       SN.phase, SN.purchasingAt = "purchasing", now
       ConfirmQuote(SN.id, SN.qty)
+      Tele.Event("confirm", SN.id, { qty = SN.qty, total = SN.total })
       Say(format(L["Snipe: confirming %d × %s for %s."], SN.qty, ItemName(SN.id), ns.Plan.Money(SN.total)))
     else
       CancelQuote()
       ns.Ledger.EndBuy()
+      Tele.Event("miss", SN.id, { qty = SN.qty, unit = SN.unit, max = SN.max })
       Say(format(L["Snipe missed: quote %s each is over %s (someone was faster)."], ns.Plan.Money(SN.unit or 0),
         ns.Plan.Money(SN.max or 0)))
       Keys.SnipeReset()
@@ -628,13 +665,17 @@ local function SnipeImpl()
       ns.Ledger.BeginBuy(SN.id, qty)
       SN.qty, SN.max, SN.unit, SN.total, SN.phase, SN.quoteAt = qty, j.max, nil, nil, "quoting", now
       StartQuote(SN.id, qty)
+      Tele.Event("quote", SN.id, { qty = qty, max = j.max })
       return
     end
   end
-  if SN.phase == "searching" and SN.searchAt and now - SN.searchAt < Keys.SNIPE.RETRY then return end
+  if SN.phase == "searching" and SN.searchAt and now - SN.searchAt < Keys.SNIPE.RETRY then Wait("searching") return end
   local ok, how = ns.Panel.Search(SN.id)
-  if ok then SN.phase, SN.searchAt, SN.readyAt = "searching", now, nil
-  elseif how ~= "throttled" then Say(L["Search not sent: "] .. tostring(how)) end
+  if ok then
+    SN.phase, SN.searchAt, SN.readyAt = "searching", now, nil
+    Tele.Event("refresh", SN.id, { free = ns.Throttle.Free() })
+  elseif how == "throttled" then Tele.Event("throttled", SN.id, { free = 0 })
+  else Wait("blocked") Say(L["Search not sent: "] .. tostring(how)) end
 end
 
 
@@ -697,6 +738,7 @@ function H.OWNED_AUCTIONS_UPDATED()
 end
 
 function H.AUCTION_HOUSE_CLOSED()
+  ns.SnipeLog.Close() -- D-092
   Keys.Reset()
   Keys.SnipeReset()
   S.gear = nil
@@ -709,7 +751,8 @@ function H.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
   if SN.id == itemID and (SN.phase == "searching" or SN.phase == "ready") then -- snipe results: judge, log, alert
     SN.phase, SN.readyAt = "ready", GetTime()
     local j = Keys.SnipeLive()
-    SnipeLog(j, nil)
+    ns.SnipeLog.Event("seen", SN.id, { wall = j and j.wall, max = j and j.max, avail = j and j.avail or 0,
+      listed = j and j.listed }) -- D-092
     if j and j.avail > 0 then -- an inflated wall leaves max at the vendor floor or 0 (D-077)
       local snd, kits = _G.C_Sound, _G.SOUNDKIT
       if snd and snd.PlaySound then pcall(snd.PlaySound, (kits and kits.MAP_PING) or 3175) end
@@ -730,7 +773,7 @@ end
 
 function H.COMMODITY_PURCHASE_SUCCEEDED()
   if SN.phase == "purchasing" then
-    SnipeLog(nil, SN.qty)
+    ns.SnipeLog.Event("bought", SN.id, { qty = SN.qty, total = SN.total })
     Say(format(L["Snipe: bought %d × %s for %s."], SN.qty or 0, ItemName(SN.id), ns.Plan.Money(SN.total or 0)))
     Keys.SnipeReset()
     return
@@ -743,6 +786,9 @@ end
 
 function H.COMMODITY_PURCHASE_FAILED()
   if SN.phase ~= "idle" then
+    if SN.phase == "quoting" or SN.phase == "quoted" or SN.phase == "purchasing" then
+      ns.SnipeLog.Event("failed", SN.id, { qty = SN.qty })
+    end
     Say(L["Snipe: purchase failed or the price is gone."])
     Keys.SnipeReset()
     return
@@ -800,20 +846,50 @@ end
 function Keys.SnipeLogLines()
   local log = type(ns.db.snipeLog) == "table" and ns.db.snipeLog or {}
   local by = {}
+  local function B(id)
+    local b = by[id or 0] or { n = 0, hits = 0, units = 0, bought = 0, quotes = 0, misses = 0, timeouts = 0 }
+    by[id or 0] = b
+    return b
+  end
   for _, e in ipairs(log) do
-    local b = by[e.id or 0] or { n = 0, hits = 0, units = 0, bought = 0 }
-    by[e.id or 0] = b
-    if e.bought then b.bought = b.bought + e.bought
-    else
+    local b, ev = B(e.id), e.ev
+    if ev == "bought" or (not ev and e.bought) then b.bought = b.bought + (e.qty or e.bought or 0)
+    elseif ev == "seen" or not ev then
       b.n = b.n + 1
       if (e.avail or 0) > 0 then b.hits, b.units = b.hits + 1, b.units + e.avail end
-    end
+    elseif ev == "quote" then b.quotes = b.quotes + 1
+    elseif ev == "miss" then b.misses = b.misses + 1
+    elseif ev == "timeout" then b.timeouts = b.timeouts + 1 end
   end
   local out = {}
   for id, b in pairs(by) do
     out[#out + 1] = format(L["%s: %d refreshes, %d with cheap units (%d units seen), %d bought"],
       ItemName(id), b.n, b.hits, b.units, b.bought)
+    if b.n > 0 or b.quotes > 0 then
+      out[#out + 1] = format(L["  hit rate %s · conversion %s · %d misses over %d quotes · %d timeouts"],
+        b.n > 0 and format("%.1f%%", 100 * b.hits / b.n) or "-",
+        b.units > 0 and format("%.0f%%", 100 * b.bought / b.units) or "-", b.misses, b.quotes, b.timeouts)
+    end
   end
   if #out == 0 then out[1] = L["snipe log: empty"] end
+  -- the last 5 sessions (D-092)
+  local sessions = type(ns.db.snipeSessions) == "table" and ns.db.snipeSessions or {}
+  for i = math.max(1, #sessions - 4), #sessions do
+    local s = sessions[i]
+    if type(s) == "table" then
+      local hu, bu = 0, 0
+      for _, e in ipairs(log) do
+        if e.id == s.id and e.t and e.t >= s.s and e.t <= s.e then
+          if e.ev == "seen" and (e.avail or 0) > 0 then hu = hu + e.avail end
+          if e.ev == "bought" then bu = bu + (e.qty or 0) end
+        end
+      end
+      out[#out + 1] = format(L["session %s (%s, %s): %d presses · %d searches · hit rate %s · conversion %s · %s misses/quote · peak %d/%d"],
+        ItemName(s.id), tostring(s.book or "-"), ns.Plan.AgeText(math.max(0, ns.Plan.Now() - (s.s or 0))) .. " ago",
+        s.presses or 0, s.seen or 0, (s.seen or 0) > 0 and format("%.1f%%", 100 * (s.hits or 0) / s.seen) or "-",
+        hu > 0 and format("%.0f%%", 100 * bu / hu) or "-",
+        (s.quotes or 0) > 0 and format("%.2f", (s.misses or 0) / s.quotes) or "-", s.peak or 0, ns.SnipeLog.Limit())
+    end
+  end
   return out
 end

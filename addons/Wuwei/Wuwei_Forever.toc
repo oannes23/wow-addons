@@ -29,6 +29,7 @@ CarryList.lua
 Proposals.lua
 Repost.lua
 Sync.lua
+SnipeLog.lua
 Tooltip.lua
 Markets.lua
 Shop.lua

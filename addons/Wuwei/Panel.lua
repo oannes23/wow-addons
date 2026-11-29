@@ -29,6 +29,9 @@ function Throttle.Take()
   return true
 end
 
+-- Tokens used in the current window (SPEC D-092: the snipe gauge; our share of Blizzard's quota only).
+function Throttle.Used() return Throttle.limit - Throttle.Free() end
+
 -- Tokens still free in the current window (the steals scan keeps a reserve for the player's clicks, D-036).
 function Throttle.Free()
   local now, n = GetTime(), 0

@@ -387,7 +387,7 @@ def test_snipe_flow():
     assert SN.phase == "searching" and len(g.sent) == 1 and pk.calls(g) == []
     g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
     assert SN.phase == "ready" and "HIT: 60 at ≤ 8s" in pk.banner(g)[1], pk.banner(g)
-    assert g.WuweiDB.snipeLog[1].avail == 60
+    assert [r for r in g.WuweiDB.snipeLog.values() if r.ev == "seen"][0].avail == 60  # D-092: ev rows
     snipe(g)
     assert pk.calls(g) == [("Start", 4306, 60)] and SN.phase == "quoting"
     g.fire("COMMODITY_PRICE_UPDATED", 700, 42000)
@@ -395,7 +395,7 @@ def test_snipe_flow():
     snipe(g)
     assert pk.calls(g)[-1] == ("Confirm", 4306, 60) and SN.phase == "purchasing"
     g.fire("COMMODITY_PURCHASE_SUCCEEDED")
-    assert SN.phase == "idle" and g.WuweiDB.snipeLog[2].bought == 60
+    assert SN.phase == "idle" and [r for r in g.WuweiDB.snipeLog.values() if r.ev == "bought"][0].qty == 60
     lines = list(K.SnipeLogLines().values())
     assert any("1 refreshes, 1 with cheap units (60 units seen), 60 bought" in strip(x) for x in lines), lines
 

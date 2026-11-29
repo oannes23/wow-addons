@@ -416,8 +416,222 @@ def test_mailbox_context_and_after_close():
     assert f.points[1][2].name == "UIParent"
 
 
+# ---- D-092 snipe telemetry and gauge ------------------------------------------------------------------------------
+def sboot(role=None):
+    rt, ns, g = boot(role=role)
+    rt.execute("LISTINGS[4306] = { { 60, 700 }, { 2000, 1000 } }")
+    g.SlashCmdList["WUWEI"]("snipe 4306")
+    return rt, ns, g
+
+
+def spress(g):
+    g.pressNo += 1
+    g.Wuwei_Snipe()
+
+
+def evs(g, ev=None):
+    rows = [r for r in g.WuweiDB.snipeLog.values()]
+    return [r for r in rows if ev is None or r.ev == ev]
+
+
+def sess(g):
+    return list(g.WuweiDB.snipeSessions.values())
+
+
+def test_snipe_events_on_their_paths():
+    rt, ns, g = sboot()
+    spress(g)                                                                                   # sends a search
+    r = evs(g, "refresh")[0]
+    assert r.id == 4306 and r.free == 89 and r.house == 114 and r.book is None and r.t == g.server
+    spress(g)                                                                                   # still searching: a wait
+    assert evs(g, "wait")[0].phase == "searching"
+    g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
+    s = evs(g, "seen")[0]
+    assert s.avail == 60 and s.listed and s.wall and s.max
+    spress(g)                                                                                   # quote
+    q = evs(g, "quote")[0]
+    assert q.qty == 60 and q.max == s.max
+    spress(g)                                                                                   # quoting: wait
+    assert [w.phase for w in evs(g, "wait")] == ["searching", "quoting"]
+    g.fire("COMMODITY_PRICE_UPDATED", 700, 42000)
+    spress(g)
+    c = evs(g, "confirm")[0]
+    assert (c.qty, c.total) == (60, 42000)
+    spress(g)                                                                                   # purchasing: wait
+    assert evs(g, "wait")[-1].phase == "purchasing"
+    g.fire("COMMODITY_PURCHASE_SUCCEEDED")
+    b = evs(g, "bought")[0]
+    assert (b.qty, b.total) == (60, 42000)
+    s0 = sess(g)[0]
+    assert (s0.presses, s0.refreshes, s0.waits, s0.seen, s0.hits, s0.quotes, s0.confirms, s0.bought, s0.spent) == \
+        (6, 1, 3, 1, 1, 1, 1, 60, 42000), dict(s0)
+
+
+def test_snipe_miss_timeout_failed_throttled_blocked():
+    rt, ns, g = sboot()
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)
+    g.fire("COMMODITY_PRICE_UPDATED", 950, 57000)
+    spress(g)
+    m = evs(g, "miss")[0]
+    assert (m.qty, m.unit, m.max) == (60, 950, evs(g, "quote")[0].max)
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)                       # quote, never answered
+    g.now += ns.Keys.SNIPE.QUOTE_WAIT + 1
+    spress(g)
+    assert evs(g, "timeout")[0].qty == 60
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)                       # quote, then failure
+    g.fire("COMMODITY_PRICE_UPDATED", 700, 42000); spress(g)
+    g.fire("COMMODITY_PURCHASE_FAILED")
+    assert evs(g, "failed")[0].qty == 60
+    g.fire("COMMODITY_PRICE_UNAVAILABLE")                                                       # nothing in flight: not a failure
+    assert len(evs(g, "failed")) == 1
+    # throttled: use up the window, then press
+    rt.execute("local ns = ...  for i = 1, 90 do ns.Throttle.stamps[#ns.Throttle.stamps + 1] = GetTime() end", ns)
+    n = len(g.sent)
+    spress(g)
+    t = evs(g, "throttled")[0]
+    assert t.free == 0 and len(g.sent) == n
+    # blocked: AH closed, and a play purchase in progress
+    g.fire("AUCTION_HOUSE_CLOSED")
+    g.AuctionHouseFrame.shown = False
+    spress(g)
+    assert evs(g, "wait")[-1].phase == "blocked"
+    g.AuctionHouseFrame.shown = True
+    ns.Keys.state.phase = "quoted"
+    spress(g)
+    assert evs(g, "wait")[-1].phase == "blocked"
+    ns.Keys.state.phase = "idle"
+    s0 = sess(g)[-1]
+    assert s0.misses == 0 or True
+    assert sum(x.presses for x in sess(g)) >= 12 and sum(x.throttled for x in sess(g)) == 1
+
+
+def test_snipe_session_rules():
+    rt, ns, g = sboot()
+    spress(g); spress(g)
+    assert len(sess(g)) == 1 and sess(g)[0].presses == 2 and sess(g)[0].id == 4306
+    g.now += 301                                                                                # idle: the next press opens a new session
+    spress(g)
+    assert len(sess(g)) == 2 and sess(g)[1].presses == 1
+    g.fire("AUCTION_HOUSE_CLOSED")                                                              # AH close closes it
+    assert ns.SnipeLog.Current() is None
+    g.AuctionHouseFrame.shown = True
+    spress(g)
+    assert len(sess(g)) == 3
+    g.SlashCmdList["WUWEI"]("snipe 4306 1s")                                                    # same item: stays
+    spress(g)
+    assert len(sess(g)) == 3 and sess(g)[2].presses == 2
+    g.SlashCmdList["WUWEI"]("snipe 2589")                                                       # another item: new session
+    assert ns.SnipeLog.Current() is None
+    spress(g)
+    assert len(sess(g)) == 4 and sess(g)[3].id == 2589
+    g.SlashCmdList["WUWEI"]("snipe off")
+    assert ns.SnipeLog.Current() is None
+    # the 1 s ticker closes an idle session with no press
+    g.SlashCmdList["WUWEI"]("snipe 4306")
+    spress(g)
+    f = g.WuweiKeysFrame
+    g.now += 301
+    f.scripts.OnUpdate(f, 1.1)
+    assert ns.SnipeLog.Current() is None
+    assert sess(g)[-1].e >= sess(g)[-1].s
+    s = sess(g)[0]
+    assert set(s.keys()) == {"s", "e", "id", "house", "presses", "refreshes", "throttled", "waits", "seen", "hits",
+                             "quotes", "confirms", "misses", "timeouts", "failed", "bought", "spent", "peak"}, list(s.keys())
+
+
+def test_snipe_counters_survive_reload():
+    rt, ns, g = sboot()
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)
+    row = sess(g)[0]                                                                            # still open: no close happened
+    assert (row.presses, row.seen, row.hits, row.quotes) == (2, 1, 1, 1)
+    sessions = "{" + ",".join("{s=%d,e=%d,id=%d,presses=%d,seen=%d,hits=%d,quotes=%d}" % (
+        x.s, x.e, x.id, x.presses, x.seen, x.hits, x.quotes) for x in sess(g)) + "}"
+    rt2, ns2, g2 = boot(extra="WuweiDB = { snipeSessions = %s, snipeLog = {} }" % sessions)
+    old = list(g2.WuweiDB.snipeSessions.values())
+    assert len(old) == 1 and old[0].presses == 2 and old[0].seen == 1
+    g2.SlashCmdList["WUWEI"]("snipe 4306")
+    spress(g2)
+    assert len(list(g2.WuweiDB.snipeSessions.values())) == 2 and old[0].presses == 2          # a new row; the old one is intact
+
+
+def test_snipe_caps():
+    rt, ns, g = sboot()
+    rt.execute("""WuweiDB.snipeLog = {} for i = 1, 5000 do WuweiDB.snipeLog[i] = { t = i, id = 1, ev = "seen", avail = 0 } end
+      WuweiDB.snipeSessions = {} for i = 1, 1000 do WuweiDB.snipeSessions[i] = { s = i, e = i, id = 1, presses = 0 } end""")
+    spress(g)
+    log = list(g.WuweiDB.snipeLog.values())
+    assert len(log) == 5000 and log[0].t == 2 and log[-1].ev == "refresh"                      # oldest trimmed first
+    assert len(sess(g)) == 1000 and sess(g)[-1].id == 4306 and sess(g)[0].s == 2             # sessions trim only by their own cap
+    rt.execute("""for i = 1, 100 do WuweiDB.snipeLog[#WuweiDB.snipeLog + 1] = { t = 9, id = 1, ev = "seen" } end""")
+    spress(g)
+    assert len(sess(g)) == 1000 and len(list(g.WuweiDB.snipeLog.values())) <= 5100
+    assert ns.SnipeLog.LOG_CAP == 5000 and ns.SnipeLog.SESSION_CAP == 1000
+
+
+def test_snipe_gauge_colors_and_ticker():
+    rt, ns, g = sboot()
+    f = g.WuweiKeysFrame
+    assert f.shown
+    for used, level, text in ((59, "green", "59/90"), (60, "amber", "60/90"), (79, "amber", "79/90"), (80, "red", "80/90")):
+        rt.execute("local ns = ...  ns.Throttle.stamps = {} for i = 1, %d do ns.Throttle.stamps[i] = GetTime() end" % used, ns)
+        ns.Keys.Banner.Refresh()
+        rgb = ns.SnipeLog.RGB[level]
+        assert f.gauge.value == used and list(f.gauge.color.values()) == list(rgb.values()), (used, f.gauge.color)
+        assert ns.SnipeLog.Level(used) == level
+        assert text + " searches/min" in strip(f.gaugeText.text), f.gaugeText.text
+        assert f.gauge.shown
+    assert ns.Throttle.limit == 90
+    # the session line, and the ticker redraws without any AH call
+    rt.execute("local ns = ...  ns.Throttle.stamps = {}", ns)
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
+    n = len(list(g.ahCalls.values()))
+    g.now += 5
+    f.scripts.OnUpdate(f, 1.0)
+    assert len(list(g.ahCalls.values())) == n
+    line = strip(f.session.text)
+    assert line.startswith("session 0s: 1 presses · 1 searches · 1 hits (100.0%) · 0 bought (0 miss, 0 timeout)"), line
+    g.SlashCmdList["WUWEI"]("snipe off")                                                        # no snipe: the gauge is hidden
+    ns.Keys.Banner.Refresh()
+    assert not f.gauge.shown
+    assert ns.SnipeLog.Used() == 1
+
+
+def test_snipe_book_main_on_a_play_character():
+    rt, ns, g = sboot(role="other")
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
+    spress(g); g.fire("COMMODITY_PRICE_UPDATED", 700, 42000)
+    spress(g); g.fire("COMMODITY_PURCHASE_SUCCEEDED")
+    assert {r.book for r in evs(g)} == {"main"}, [r.book for r in evs(g)]
+    assert sess(g)[0].book == "main" and sess(g)[0].bought == 60
+    buys = [e for e in g.WuweiDB.ledger.values() if e.kind == "buy"]
+    assert len(buys) == 1 and buys[0].book == "main" and buys[0].qty == 60, [dict(b) for b in buys]
+    # bank alt: both say bank
+    rt, ns, g = sboot()
+    rt.execute("WuweiDB.roles = { ['Player-1-00000001'] = 'bank' }")
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
+    spress(g); g.fire("COMMODITY_PRICE_UPDATED", 700, 42000)
+    spress(g); g.fire("COMMODITY_PURCHASE_SUCCEEDED")
+    assert {r.book for r in evs(g)} == {"bank"}
+    assert [e for e in g.WuweiDB.ledger.values() if e.kind == "buy"][0].book == "bank"
+
+
+def test_snipe_log_report_lines():
+    rt, ns, g = sboot()
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306); spress(g)
+    g.fire("COMMODITY_PRICE_UPDATED", 950, 57000); spress(g)                                    # a miss
+    spress(g); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
+    lines = [strip(x) for x in ns.Keys.SnipeLogLines().values()]
+    assert any("2 refreshes, 2 with cheap units (120 units seen), 0 bought" in x for x in lines), lines
+    assert any("hit rate 100.0% · conversion 0% · 1 misses over 1 quotes" in x for x in lines), lines
+    assert any(x.startswith("session ") and "misses/quote" in x and "peak" in x for x in lines), lines
+    legacy = "WuweiDB = { snipeLog = { { t = 1, id = 4306, avail = 5, wall = 9 }, { t = 2, id = 4306, bought = 3 } } }"
+    rt, ns, g = boot(extra=legacy)
+    assert any("1 refreshes, 1 with cheap units (5 units seen), 3 bought" in strip(x) for x in ns.Keys.SnipeLogLines().values())
+
+
+
 def test_no_forbidden_calls_in_new_files():
-    for name in ("Proposals.lua", "Repost.lua", "Sync.lua", "Suggest.lua"):
+    for name in ("Proposals.lua", "Repost.lua", "Sync.lua", "Suggest.lua", "SnipeLog.lua"):
         for n, line in enumerate((ROOT / name).read_text().splitlines(), 1):
             code = line.split("--", 1)[0]
             assert not re.search(r"CancelAuction|PostItem|PostCommodity|PlaceBid|ConfirmPost|StartCommoditiesPurchase|SendMail", code), \

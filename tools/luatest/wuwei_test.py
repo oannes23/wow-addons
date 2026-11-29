@@ -43,7 +43,9 @@ function FRAME:SetAllPoints() end function FRAME:SetColorTexture() end function 
 function FRAME:SetPoint(...) self.points = self.points or {} self.points[#self.points+1] = { ... } end
 -- Widget methods the carry list window (D-082) calls; plain state holders.
 for _, n in ipairs({ "SetMovable", "SetClampedToScreen", "EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetAutoFocus",
-  "SetMaxLetters", "ClearFocus", "StartMoving", "StopMovingOrSizing", "SetTexture" }) do FRAME[n] = function() end end
+  "SetMaxLetters", "SetMinMaxValues", "SetStatusBarTexture", "ClearFocus", "StartMoving", "StopMovingOrSizing", "SetTexture" }) do FRAME[n] = function() end end
+function FRAME:SetValue(v) self.value = v end
+function FRAME:SetStatusBarColor(r, g, b) self.color = { r, g, b } end
 function FRAME:GetText() return self.text or "" end
 function FRAME:SetText(t) self.label = t self.text = t end
 function FRAME:CreateFontString() return newFS() end
@@ -78,7 +80,7 @@ loadReq = {}
 C_Item = { GetItemNameByID = function(id) return NAMES[id] end, RequestLoadItemDataByID = function(id) loadReq[#loadReq+1] = id end }
 """
 
-TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
+TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "SnipeLog.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
 
 
 def toc_files():

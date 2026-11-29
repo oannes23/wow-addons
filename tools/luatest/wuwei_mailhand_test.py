@@ -119,7 +119,9 @@ def test_partner_config():
     g.SlashCmdList["WUWEI"]("partner " + PARTNER)
     assert g.WuweiDB.partners[ME] == PARTNER and H.Partner() == PARTNER           # keyed by GUID
     assert "partner set" in said(g)[-1]
-    g.SlashCmdList["WUWEI"]("partner two words")                                   # no spaces
+    g.SlashCmdList["WUWEI"]("partner Placeholder   Surnamex")                       # Forever "Name Surname"
+    assert H.Partner() == "Placeholder Surnamex", H.Partner()                      # spaces collapsed to one
+    g.SlashCmdList["WUWEI"]("partner " + PARTNER)
     g.SlashCmdList["WUWEI"]("partner a")                                           # too short
     g.SlashCmdList["WUWEI"]("partner bad|name")
     assert H.Partner() == PARTNER and "usage" in said(g)[-1]

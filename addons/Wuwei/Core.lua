@@ -171,6 +171,15 @@ local function Do(cmd, rest)
     Say(ns.Role.Slash(rest))
     if ns.Keys.Banner then ns.Keys.Banner.Refresh() end
     if ns.MailHand then ns.MailHand.Refresh() end
+  elseif cmd == "planbuys" then -- D-087
+    local a = (rest or ""):lower()
+    if a == "on" then ns.db.planBuys = true elseif a == "off" then ns.db.planBuys = nil
+    elseif a == "" then ns.db.planBuys = not ns.db.planBuys or nil
+    else Say("usage: /wuwei planbuys [on|off]") return end
+    Say(ns.db.planBuys and ns.L["plan buys: on (the daily plan's strategy B buys join the key queue)"]
+      or ns.L["plan buys: off (the key queue buys only from the carry list)"])
+    if ns.Keys.Rebuild then ns.Keys.Rebuild() end
+    if ns.Keys.Banner then ns.Keys.Banner.Refresh() end
   elseif cmd == "partner" then -- D-086
     Say(ns.MailHand.Slash(rest))
   elseif cmd == "list" then -- D-082
@@ -185,7 +194,7 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [fill on|off] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | partner <Name-Realm>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | partner <Name Surname>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -213,6 +222,9 @@ local function OrreryOptions()
       set = function(v) flip("post", v, ns.db.post) end },
     { type = "toggle", label = L["Carry list"], get = function() return ns.db.carry ~= false end,
       set = function(v) Do("carry", v and "on" or "off") end, tip = L["The smuggle plan: key queue, tooltip line, listing verdict."] },
+    { type = "toggle", label = L["Plan buys (strategy B)"], get = function() return ns.db.planBuys == true end,
+      set = function(v) Do("planbuys", v and "on" or "off") end,
+      tip = L["Off: the key queue buys only from the carry list. On: the daily plan's endgame-accumulation buys join it."] },
     { type = "toggle", label = L["Fill the carry price when posting"], get = function() return ns.db.postFill == true end,
       set = function(v) Do("post", "fill " .. (v and "on" or "off")) end,
       tip = L["Writes the verdict's price into Blizzard's price box. Turn off if a Post click is ever blocked."] },

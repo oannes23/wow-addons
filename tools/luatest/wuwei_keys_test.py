@@ -62,10 +62,11 @@ function GetCurrentBindingSet() return 1 end
 """
 
 
-def boot3(shuttle=True):
+def boot3(shuttle=True, planBuys=True):
     rt, ns = p1.boot(extra=p2.EXTRA + KEYS_EXTRA)
     g = rt.globals()
     g.WuweiDB.shuttle = shuttle  # most flows here exercise the shuttle buy path (toggle on); default is off (D-028)
+    g.WuweiDB.planBuys = planBuys  # the flows here exercise plan BUY rows; default is off (D-087)
     g.mkAH3()
     g.fire("AUCTION_HOUSE_SHOW")
     return rt, ns, g
@@ -507,6 +508,7 @@ def test_orrery_menu_runs_the_slash_paths():
         ("This character is the bank alt", False, "role none",
          "UnitGUID = function() return 'Player-1-0000AAAA' end WuweiDB.roles = { ['Player-1-0000AAAA'] = 'bank' }"),
         ("Open carry list", None, "list", ""),
+        ("Plan buys (strategy B)", True, "planbuys on", ""), ("Plan buys (strategy B)", False, "planbuys off", "WuweiDB.planBuys = true"),
     ]
     for label, val, line, pre in cases:
         res = []
@@ -536,8 +538,22 @@ def test_orrery_menu_runs_the_slash_paths():
     assert g.OPENED == 1                                                             # open = the carry list (D-082)
 
 
+def test_plan_buys_default_off():
+    """D-087: with plan buys off (the default), the daily plan's BUY rows stay out of the queue; SELL rows stay."""
+    rt, ns, g = boot3(shuttle=False, planBuys=None)
+    K = ns.Keys
+    K.Rebuild()
+    sigs = [p.item.signal for p in K.state.queue.values()]
+    assert "BUY" not in sigs and "SELL" in sigs, sigs
+    g.SlashCmdList["WUWEI"]("planbuys on")
+    assert "BUY" in [p.item.signal for p in K.state.queue.values()]
+    g.SlashCmdList["WUWEI"]("planbuys off")
+    assert "BUY" not in [p.item.signal for p in K.state.queue.values()]
+
+
 def main():
     test_shuttle_off_queue()
+    test_plan_buys_default_off()
     test_buy_path()
     test_quote_over_max_cancels()
     test_nothing_available()

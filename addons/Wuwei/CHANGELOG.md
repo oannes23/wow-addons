@@ -1,7 +1,11 @@
 # Changelog
 
+## 0.20.1
+- `/wuwei partner` takes Forever's "Name Surname" names. It refused the space before.
+- The key queue no longer offers the daily plan's strategy B buys (endgame accumulation, such as Essence of Fire); it buys only from the carry list (SPEC D-087). `/wuwei planbuys on`, or "Plan buys (strategy B)" in the Orrery menu, brings them back.
+
 ## 0.20.0
-- **Mailbox hand-off key** (SPEC D-086). On the Send Mail tab, Accept fills in your partner bank alt and attaches the next carry item routed to the other house, one per press. Skip passes over an item, and you click Send. Set the partner with `/wuwei partner <Name-Realm>`; it's stored per character and never exported. Hold lines (qty 0) are never offered.
+- **Mailbox hand-off key** (SPEC D-086). On the Send Mail tab, Accept fills in your partner bank alt and attaches the next carry item routed to the other house, one per press. Skip passes over an item, and you click Send. Set the partner with `/wuwei partner <Name Surname>`; it's stored per character and never exported. Hold lines (qty 0) are never offered.
 - **Every post records its deposit** (SPEC D-085), read from Blizzard's sell frame as the post goes through. A deposit lost to an expiry or cancel now counts against realized P&L. The since-epoch cash in `/wuwei ledger` pays deposits out and takes sale refunds back. Posts made before this version are named as having no recorded deposit, not guessed.
 
 ## 0.19.0

@@ -6,7 +6,7 @@
 -- SendMailNameEditBox:SetText carry no HasRestrictions / secure-only flag, and Blizzard's own INSECURE mail code calls
 -- the first and last (MailFrame.lua:1495 and :1093). They run only from a key press (a hardware event), one attach
 -- per press, behind a runtime gate like Keys.lua's.
--- The partner's name is typed by the player (`/wuwei partner <Name-Realm>`), lives only in WuweiDB.partners[GUID], and is
+-- The partner's name is typed by the player (`/wuwei partner <Name Surname>`), lives only in WuweiDB.partners[GUID], and is
 -- never exported (the pipeline reads ledger fields only).
 local _, ns = ...
 local L = ns.L
@@ -22,7 +22,7 @@ MailHand.state = S
 local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 
 ----------------------------------------------------------------------------------------------------
--- Partner config: WuweiDB.partners = { [UnitGUID("player")] = "Name-Realm" }
+-- Partner config: WuweiDB.partners = { [UnitGUID("player")] = "Name Surname" }
 ----------------------------------------------------------------------------------------------------
 local function Partners()
   local db = ns.db
@@ -37,16 +37,23 @@ function MailHand.Partner()
   return type(p) == "string" and p ~= "" and p or nil
 end
 
--- A recipient as the mail box takes it: no spaces, control characters or link escapes; at most 77 letters.
-function MailHand.ValidName(name)
-  return type(name) == "string" and #name >= 2 and #name <= 77 and not name:find("[%s%c|]") and true or false
+-- Forever names are "Name Surname" (separator: one space, CHARACTERNAME_SURNAME_SEPARATOR; reference/forever-vs-mainline.md),
+-- optionally "-Realm". Spaces are normalised to single ones; no other whitespace, control characters or link escapes.
+function MailHand.NormName(name)
+  if type(name) ~= "string" then return nil end
+  name = name:gsub(" +", " "):match("^ ?(.-) ?$")
+  if #name < 2 or #name > 77 or name:find("[%c|\t\r\n]") then return nil end
+  return name
 end
+
+function MailHand.ValidName(name) return MailHand.NormName(name) ~= nil end
 
 function MailHand.SetPartner(name)
   local t, g = Partners(), ns.Role.GUID()
   if not (t and g) then return false, "id" end
   if name == nil or name == "" then t[g] = nil return true end
-  if not MailHand.ValidName(name) then return false, "name" end
+  name = MailHand.NormName(name)
+  if not name then return false, "name" end
   t[g] = name
   return true
 end
@@ -56,7 +63,7 @@ function MailHand.Slash(arg)
   if arg == "" then
     local p = MailHand.Partner()
     return p and format(L["mail partner: %s (Accept at a mailbox attaches carry items routed away from this house)"], p)
-      or L["mail partner: not set. /wuwei partner <Name-Realm> (typed by you, stored only in your SavedVariables)"]
+      or L["mail partner: not set. /wuwei partner <Name Surname> (typed by you, stored only in your SavedVariables)"]
   elseif arg:lower() == "clear" or arg:lower() == "none" then
     MailHand.SetPartner(nil)
     MailHand.Refresh()
@@ -65,7 +72,7 @@ function MailHand.Slash(arg)
   local ok, why = MailHand.SetPartner(arg)
   if not ok then
     return why == "id" and L["mail partner: can't read this character's id right now; try again out of combat"]
-      or L["usage: /wuwei partner <Name-Realm> | clear (no spaces)"]
+      or L["usage: /wuwei partner <Name Surname> | clear"]
   end
   MailHand.Refresh()
   return format(L["mail partner set: %s"], arg)
@@ -127,7 +134,7 @@ end
 function MailHand.BannerText()
   local partner = MailHand.Partner()
   if not partner then
-    return L["Wuwei mail: no partner alt set."], L["/wuwei partner <Name-Realm>, then press Accept here."]
+    return L["Wuwei mail: no partner alt set."], L["/wuwei partner <Name Surname>, then press Accept here."]
   end
   local list = MailHand.Scan()
   local pos = S.done + S.nskipped + 1
@@ -211,7 +218,7 @@ end
 local function AcceptImpl()
   local partner = MailHand.Partner()
   if not partner then
-    Say(L["mail partner: not set. /wuwei partner <Name-Realm> (typed by you, stored only in your SavedVariables)"])
+    Say(L["mail partner: not set. /wuwei partner <Name Surname> (typed by you, stored only in your SavedVariables)"])
     return
   end
   if not (_G.ClickSendMailItemButton and C_Container and C_Container.PickupContainerItem) then

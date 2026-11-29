@@ -71,6 +71,15 @@ local function Gate(p, house)
   return p, mode
 end
 
+-- D-087: the daily plan's BUY rows (strategy B, endgame accumulation) join the queue only with plan buys on
+-- (WuweiDB.planBuys, default off); the carry list is the curated buy list. Plan SELL and SHUTTLE rows are unchanged.
+function Keys.PlanPlay(p)
+  local sig = p.item and p.item.signal
+  if not ACTIONABLE[sig] then return false end
+  if sig == "BUY" and not (ns.db and ns.db.planBuys) then return false end
+  return true
+end
+
 function Keys.Rebuild()
   local house = ns.House.Detect()
   if ns.Role and not ns.Role.Trading() then -- D-081: trading runs on the bank alt; the snipe key still works here
@@ -88,7 +97,7 @@ function Keys.Rebuild()
   end
   for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do carried[p.id] = true Add(p) end
   for _, p in ipairs(ns.Plan.Plays(house)) do
-    if ACTIONABLE[p.item.signal] and not carried[p.id] then Add(p) end
+    if Keys.PlanPlay(p) and not carried[p.id] then Add(p) end
   end
   local q = sells
   for _, p in ipairs(buys) do q[#q + 1] = p end
@@ -96,7 +105,7 @@ function Keys.Rebuild()
     q = {}
     for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do q[#q + 1] = p end
     for _, p in ipairs(ns.Plan.Plays(house)) do
-      if ACTIONABLE[p.item.signal] and not carried[p.id] then q[#q + 1] = p end
+      if Keys.PlanPlay(p) and not carried[p.id] then q[#q + 1] = p end
     end
   end
   S.queue, S.house, S.idx = q, house, 1

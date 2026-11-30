@@ -288,7 +288,8 @@ def test_cost_basis_pnl_cap_slash():
     assert tuple(Lg.CostBasis(4338)) == (400, 150) and (r.heldQty, r.heldCost) == (150, 60000)
     add("sold", 2589, 10, 100)                                               # sold with no buy on record: cost 0, flagged
     r = Lg.PnL(); assert r.unbasedSoldQty == 10 and r.realized == 13250 + 950
-    assert {k: v for k, v in r.counts.items()} == {"buy": 2, "post": 1, "sold": 2, "cancel": 1, "expired": 0, "invoice": 0}
+    assert {k: v for k, v in r.counts.items()} == {"buy": 2, "post": 1, "sold": 2, "cancel": 1, "expired": 0, "invoice": 0,
+                                                  "vendor": 0, "buyback": 0}
     g.zone = "Gadgetzan"; ns.House.ResetProbe()                              # Blackwater: assumed 15% cut
     add("sold", 4338, 10, 1000); r = Lg.PnL()
     assert r.netRevenue == 33250 + 950 + 8500

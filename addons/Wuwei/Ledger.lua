@@ -64,11 +64,13 @@ end
 function Ledger.Add(kind, itemID, qty, unit, src, extra)
   local db = ns.db
   if not (db and db.ledger and (itemID or (extra and extra.itemName))) then return nil end
+  local house, _, sure = ns.House.Detect()
   local e = {
     ts = GetServerTime(), kind = kind, itemID = itemID, qty = qty or 1,
-    unit = unit and Round(unit) or nil, house = (ns.House.Detect()), src = src,
+    unit = unit and Round(unit) or nil, house = house, src = src,
   }
   if extra then for k, v in pairs(extra) do e[k] = v end end
+  if sure and (kind == "buy" or kind == "post") then Ledger.NoteHouse(house) end -- D-098: where this character trades
   e.book = Ledger.BookFor(e)
   local l = db.ledger
   l[#l + 1] = e
@@ -109,6 +111,21 @@ local function AddPool(r, p, e)
     if p.qty <= 0 then p.qty, p.cost = 0, 0 end
     r.grossRevenue, r.netRevenue, r.cogs = r.grossRevenue + gross, r.netRevenue + net, r.cogs + cogs
     r.unbasedSoldQty = r.unbasedSoldQty + (qty - take)
+  elseif e.kind == "vendor" then -- D-098: a merchant pays the stack price, no cut, no deposit
+    local total = e.total or qty * unit
+    local take = min(qty, p.qty)
+    local avg = p.qty > 0 and p.cost / p.qty or 0
+    local cogs = avg * take
+    p.qty, p.cost = p.qty - take, p.cost - cogs
+    if p.qty <= 0 then p.qty, p.cost = 0, 0 end
+    p.vendAvg = avg -- a buyback puts units back at the cost they left with
+    r.vendorRevenue, r.netRevenue, r.cogs = r.vendorRevenue + total, r.netRevenue + total, r.cogs + cogs
+    r.unbasedSoldQty = r.unbasedSoldQty + (qty - take)
+  elseif e.kind == "buyback" then -- D-098: reverses a vendor exit of the item (units and proceeds)
+    local total = e.total or qty * unit
+    local avg = p.vendAvg or 0
+    p.qty, p.cost = p.qty + qty, p.cost + avg * qty
+    r.vendorRevenue, r.netRevenue, r.cogs = r.vendorRevenue - total, r.netRevenue - total, r.cogs - avg * qty
   end
 end
 
@@ -116,10 +133,11 @@ local function Replay()
   if cache then return cache end
   local pools = {}
   local r = { spent = 0, grossRevenue = 0, netRevenue = 0, cogs = 0, realized = 0, unbasedSoldQty = 0, depPaid = 0, depLost = 0,
-    counts = { buy = 0, post = 0, sold = 0, cancel = 0, expired = 0, invoice = 0 }, items = pools,
+    vendorRevenue = 0,
+    counts = { buy = 0, post = 0, sold = 0, cancel = 0, expired = 0, invoice = 0, vendor = 0, buyback = 0 }, items = pools,
     mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } }
   local epoch = Ledger.Epoch()
-  local ep = epoch and { spent = 0, netRevenue = 0, cogs = 0, buys = 0, sold = 0, posts = 0,
+  local ep = epoch and { spent = 0, netRevenue = 0, cogs = 0, buys = 0, sold = 0, posts = 0, vendor = 0,
     depPaid = 0, depLost = 0, depRefund = 0, depUnknown = 0,
     mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } } or nil
   local depOf = {} -- D-085: auctionID -> { deposit, inEpoch } from the post
@@ -151,10 +169,11 @@ local function Replay()
       elseif e.itemID then
         local p = pools[e.itemID]
         if not p then p = { qty = 0, cost = 0 } pools[e.itemID] = p end
-        local s0, n0, c0 = r.spent, r.netRevenue, r.cogs
+        local s0, n0, c0, v0 = r.spent, r.netRevenue, r.cogs, r.vendorRevenue
         AddPool(r, p, e) -- cost basis spans the epoch: carried-in stock keeps what it cost
         if inEpoch then
           ep.spent, ep.netRevenue, ep.cogs = ep.spent + r.spent - s0, ep.netRevenue + r.netRevenue - n0, ep.cogs + r.cogs - c0
+          ep.vendor = ep.vendor + r.vendorRevenue - v0 -- D-098: merchant money is cash at once
           if e.kind == "buy" then ep.buys = ep.buys + 1 elseif e.kind == "sold" then ep.sold = ep.sold + 1 end
         end
       end
@@ -165,7 +184,7 @@ local function Replay()
     ep.proceeds = ep.mail.gross - ep.mail.cut
     -- deposits paid go out; a sale's mail refunds its deposit. A refund for a post with no recorded deposit (made
     -- before D-085) would count money that never left, so refunds are capped at what was recorded as paid.
-    ep.cash = epoch.capital - ep.spent + ep.proceeds - ep.depPaid + min(ep.depRefund, ep.depPaid)
+    ep.cash = epoch.capital - ep.spent + ep.proceeds + ep.vendor - ep.depPaid + min(ep.depRefund, ep.depPaid)
     r.epoch = ep
   end
   r.realized = r.netRevenue - r.cogs - r.depLost -- a deposit lost to an expiry or cancel is a cost (D-085)
@@ -196,9 +215,10 @@ function Ledger.Summary()
   local r = Replay()
   local c = r.counts
   return {
-    string.format("entries: %d (cap %d) | buy %d, post %d, sold %d, cancel %d, expired %d, invoice %d",
-      #Ledger.Entries(), Ledger.MAX_ENTRIES, c.buy, c.post, c.sold, c.cancel, c.expired, c.invoice),
-    string.format("spent: %s | sales gross %s, net of cut %s", Money(r.spent), Money(r.grossRevenue), Money(r.netRevenue)),
+    string.format("entries: %d (cap %d) | buy %d, post %d, sold %d, cancel %d, expired %d, invoice %d, vendor %d, buyback %d",
+      #Ledger.Entries(), Ledger.MAX_ENTRIES, c.buy, c.post, c.sold, c.cancel, c.expired, c.invoice, c.vendor, c.buyback),
+    string.format("spent: %s | sales gross %s, net of cut %s (incl. merchant %s)", Money(r.spent), Money(r.grossRevenue),
+      Money(r.netRevenue), Money(r.vendorRevenue)),
     string.format("cost of goods sold: %s | deposits lost (recorded since 0.20.0): %s | realized P&L: %s%s",
       Money(r.cogs), Money(r.depLost), r.realized < 0 and "-" or "", Money(math.abs(r.realized))),
     string.format("held (bought, unsold): %d units, cost %s | sold without a buy on record: %d units",
@@ -573,7 +593,7 @@ function H.COMMODITY_PURCHASE_SUCCEEDED()
   if not b then return end
   local total = b.total or (b.unit and b.unit * b.qty)
   local unit = b.qty > 0 and total and total / b.qty or b.unit
-  Ledger.Add("buy", b.itemID, b.qty, unit, "COMMODITY_PURCHASE_SUCCEEDED", { total = total })
+  Ledger.Add("buy", b.itemID, b.qty, unit, "COMMODITY_PURCHASE_SUCCEEDED", { total = total, via = b.via })
 end
 
 function H.COMMODITY_PURCHASE_FAILED() pendingBuy = nil end
@@ -796,8 +816,29 @@ end
 -- Keyboard flow (Keys.lua) calls C_AuctionHouse.StartCommoditiesPurchase directly, bypassing Blizzard's
 -- AuctionHouseFrame:StartCommoditiesPurchase that the hook above listens to, so it registers the quote context itself.
 -- COMMODITY_PRICE_UPDATED then refines unit/total and COMMODITY_PURCHASE_SUCCEEDED records, exactly as for a click.
-function Ledger.BeginBuy(itemID, qty, unit, total)
-  pendingBuy = { itemID = itemID, qty = qty, unit = unit, total = total }
+-- via (D-098, ADR 0006): "snipe" when the snipe key starts the purchase; nothing else ever sets it.
+function Ledger.BeginBuy(itemID, qty, unit, total, via)
+  pendingBuy = { itemID = itemID, qty = qty, unit = unit, total = total, via = via == "snipe" and "snipe" or nil }
+end
+
+-- D-098: the AH house this character last traded at with a confident detection (a buy or post), per character
+-- (WuweiDB.charHouse[UnitGUID]; the GUID never leaves SavedVariables). Merchant rows carry it as their house.
+local function MyGUID()
+  local ok, g = pcall(UnitGUID, "player")
+  if ok and type(g) == "string" and not (issecretvalue and issecretvalue(g)) then return g end
+end
+
+function Ledger.NoteHouse(h)
+  local g, db = MyGUID(), ns.db
+  if not (g and db and type(h) == "number") then return end
+  db.charHouse = db.charHouse or {}
+  db.charHouse[g] = h
+end
+
+function Ledger.CharHouse()
+  local g, db = MyGUID(), ns.db
+  local h = g and db and db.charHouse and db.charHouse[g]
+  return type(h) == "number" and h or nil
 end
 
 -- Drop the in-flight quote (cancelled by the player or us); SUCCEEDED without context records nothing.

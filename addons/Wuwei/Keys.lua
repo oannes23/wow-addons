@@ -675,7 +675,7 @@ local function SnipeImpl()
     local j = Keys.SnipeLive()
     if j and j.avail > 0 then -- an inflated wall leaves max at the vendor floor or 0 (D-077)
       local qty = math.min(j.avail, math.max(1, math.floor((ns.db.snipeGold or Keys.SNIPE.GOLD) / math.max(1, j.max))))
-      ns.Ledger.BeginBuy(SN.id, qty)
+      ns.Ledger.BeginBuy(SN.id, qty, nil, nil, "snipe") -- D-098: the ledger row carries via = "snipe"
       SN.qty, SN.max, SN.unit, SN.total, SN.phase, SN.quoteAt = qty, j.max, nil, nil, "quoting", now
       StartQuote(SN.id, qty)
       Tele.Event("quote", SN.id, { qty = qty, max = j.max })

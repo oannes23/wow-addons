@@ -835,7 +835,7 @@ def test_no_forbidden_calls_in_new_files():
                 f"{name}:{n}: {code.strip()}"
     assert "ReloadUI" in (ROOT / "Sync.lua").read_text()
     toc = (ROOT / "Wuwei_Forever.toc").read_text()
-    assert re.search(r"## Version: 0\.21\.\d+", toc), "the 0.21 line ships these files"
+    assert re.search(r"## Version: 0\.2[12]\.\d+", toc), "the 0.21/0.22 line ships these files"
 
 
 def main():

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.0
+- **Merchant sales are recorded** (SPEC D-098). Selling to a merchant adds a `vendor` row to the ledger (item, quantity, what the merchant paid), and buying it back adds a `buyback` row, read from the merchant's buyback list. The character's trading house goes with it, so the pipeline can tell vendor exits from AH sales and smuggles. Wuwei's own P&L counts merchant money as revenue and cash; `/wuwei ledger` shows the merchant share.
+- **Snipe-key buys are tagged** (SPEC D-098). A purchase made with the snipe key carries `via = "snipe"` in the ledger, so the pipeline can follow sniped goods to their exit and report profit by lane (snipe to vendor, snipe to AH, smuggle, flips).
+
 ## 0.21.1
 - **Fix: phantom sales in the ledger** (SPEC D-095). Opening the AH or its Auctions tab could read your own-auctions list before the server finished sending it, and Wuwei booked every missing auction as sold, then as a new post a second later. Since 11-29 that roughly doubled the ledger's sales. Wuwei now waits for a complete list (`HasFullOwnedAuctionResults`), settles an empty list only when you close the AH, undoes a guess if the auction shows up again, and asks for the list once per visit instead of twice. On first load a one-time repair removes the phantom pairs already in the ledger.
 - **Fix: the post box fills the carry price again** (SPEC D-096). Item listings are now read under the item's own search key, so a pet item (or a frame whose key never matched) no longer leaves the verdict on "waiting for the listings".

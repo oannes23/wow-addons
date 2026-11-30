@@ -182,8 +182,11 @@ function Keys.BannerText()
   local it, house = play.item, S.house
   local mode = Keys.Mode(play, house)
   local n = #S.queue
+  -- A sell line counts what's in your bags (its qtyCap is the buy side's quantity: "×0" on a line bought out).
+  local held = mode == "sell" and Held(play.id) or nil
+  local count = held and format(L[" ×%d in bags"], held) or (it.qtyCap and (" ×" .. it.qtyCap) or "")
   local head = format("[%d/%d] %s %s%s · %s", S.idx, n, Plan.Colorize(it.signal, it.signal), ItemName(play.id),
-    it.qtyCap and (" ×" .. it.qtyCap) or "", Plan.Rule(it, house))
+    count, Plan.Rule(it, house))
   if it.signal == "REPOST" then head = format("[%d/%d] %s %s · %s", S.idx, n, Plan.Colorize("REPOST", "REPOST"),
     ItemName(play.id), Plan.Rule(it, house)) end
   local skip = format(L["Skip: next (%d/%d)"], S.idx % n + 1, n)
@@ -724,8 +727,11 @@ local H = {}
 function H.AUCTION_HOUSE_SHOW()
   if ns.Repost then ns.Repost.ResetSkipped() end
   local AH = C_AuctionHouse
-  if ns.Repost and ns.Repost.On() and #ns.Repost.All() > 0 and AH and AH.QueryOwnedAuctions then
-    pcall(AH.QueryOwnedAuctions, {}) -- a read (D-090): the live check needs the owned list; OWNED_AUCTIONS_UPDATED rebuilds
+  -- D-090's live check needs the owned list. The ledger already queries it at AUCTION_HOUSE_SHOW; a second query made
+  -- the server answer twice, and an in-between list was read as everything sold (D-095). Query here only when the
+  -- ledger's query is switched off.
+  if ns.db.ledgerQuery == false and ns.Repost and ns.Repost.On() and #ns.Repost.All() > 0 and AH and AH.QueryOwnedAuctions then
+    pcall(AH.QueryOwnedAuctions, {})
   end
   Keys.Rebuild()
   Banner.Show()

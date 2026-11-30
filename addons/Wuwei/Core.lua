@@ -115,6 +115,9 @@ local function Do(cmd, rest)
       Say(format("post fill: %s%s", ns.db.postFill and "on" or "off", ns.db.postFill
         and " (the carry verdict's price goes into Blizzard's price box; if a Post click is ever blocked, turn it off)" or ""))
       return
+    elseif sub == "debug" then -- 0.21.1: why the box did or didn't fill
+      for _, line in ipairs(ns.Post.DebugLines()) do Say(line) end
+      return
     end
     ns.db.post = not ns.db.post
     if not ns.db.post then ns.Post.Hide() end

@@ -250,29 +250,107 @@ function Ledger.Mine(st, rec, me)
 end
 
 local SOLD = (Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold) or 1
-local sessionUpdates = 0 -- OWNED_AUCTIONS_UPDATED count since the last AUCTION_HOUSE_SHOW
+-- D-095: the visit's last owned list, when it was complete but empty: resolved at AUCTION_HOUSE_CLOSED, not on arrival.
+local visit = {}
+Ledger.GONE_KEEP = 3 * 86400 -- s: how long a guessed vanish can still be undone by its auction reappearing (D-095)
+
+-- D-095: is the owned list the client holds complete? Blizzard's Auctions tab asks HasFullOwnedAuctionResults for the
+-- same thing (Blizzard_AuctionHouseAuctionsFrame.lua:236). A list read while a query is still answering lacks live
+-- auctions, and every missing one used to be booked as "sold", then booked again as a new "post" when the full list
+-- arrived a second later (11-30: whole Horde books, at every relog and Auctions-tab visit). No API: assume complete.
+function Ledger.OwnedComplete()
+  local AH = C_AuctionHouse
+  if not (AH and AH.HasFullOwnedAuctionResults) then return true end
+  local ok, full = pcall(AH.HasFullOwnedAuctionResults)
+  return ok and full == true
+end
 
 -- The unsold remainder of an auction that has left the owned list: confirmed cancel, expiry or (inferred) sale.
-local function Resolve(id, rec, now)
+-- A guess is remembered in st.gone (D-095) so the auction's reappearance can undo it.
+local function Resolve(st, id, rec, now)
   local q = rec.qty or 0
+  local before = { itemID = rec.itemID, qty = q, unit = rec.unit, house = rec.house, by = rec.by, expires = rec.expires }
   rec.qty, rec.done = 0, true
   if q <= 0 or not rec.itemID then return end
+  local e
   if rec.cancelPending then
     -- AUCTION_CANCELED also fires at a partial sale (D-047), so a vanish after it is a guess too (D-056): a remainder
     -- that sold out while we were away read as a cancel. A mail invoice settles it.
-    Ledger.Add("cancel", rec.itemID, q, rec.unit, "AUCTION_CANCELED", { auctionID = id, inferred = true })
-    Ledger.Settle()
+    e = Ledger.Add("cancel", rec.itemID, q, rec.unit, "AUCTION_CANCELED", { auctionID = id, inferred = true })
   elseif rec.expiredEvent then
     Ledger.Add("expired", rec.itemID, q, rec.unit, "AUCTION_HOUSE_AUCTIONS_EXPIRED", { auctionID = id })
+    return
   else
     -- Gone before its expiry time (or expiry unknown) = sold; gone after it = expired. Inherently a guess:
     -- a sale picked up after the expiry time looks like an expiry. SPEC D-017.
     -- A mail invoice already in the ledger replaces the guess (D-054).
     local expired = rec.expires and now >= rec.expires - Ledger.EXPIRY_SLACK
-    Ledger.Add(expired and "expired" or "sold", rec.itemID, q, rec.unit, "OWNED_AUCTIONS_UPDATED",
+    e = Ledger.Add(expired and "expired" or "sold", rec.itemID, q, rec.unit, "OWNED_AUCTIONS_UPDATED",
       { auctionID = id, inferred = true })
-    Ledger.Settle()
   end
+  if e then
+    st.gone = st.gone or {}
+    st.gone[id] = { ts = now, rec = before }
+  end
+  Ledger.Settle()
+end
+
+-- D-095: remove a settlement entry (and free the invoice it took) from the ledger. Returns true if one was removed.
+local function Unbook(id, kinds)
+  local l = Ledger.Entries()
+  for i = #l, 1, -1 do
+    local e = l[i]
+    if e.auctionID == id and kinds[e.kind] then
+      if e.settled then
+        for j = #l, 1, -1 do
+          if l[j].kind == "invoice" and l[j].settles == id then l[j].settles = nil break end
+        end
+      end
+      tremove(l, i)
+      cache = nil
+      return true
+    end
+  end
+  return false
+end
+local SETTLE_KINDS = { sold = true, expired = true, cancel = true }
+
+-- D-095: an auction we booked as gone is listed again: the vanish was a read of an incomplete list. Undo the guess and
+-- restore the record, so it is not booked as a new post either. Returns the restored record or nil.
+local function Reappeared(st, id, now)
+  local g = st.gone and st.gone[id]
+  if not g then return nil end
+  st.gone[id] = nil
+  if now - (g.ts or 0) > Ledger.GONE_KEEP then return nil end
+  Unbook(id, SETTLE_KINDS)
+  Ledger.Settle()
+  return g.rec
+end
+
+local function PruneGone(st, now)
+  for id, g in pairs(st.gone or {}) do
+    if type(g) ~= "table" or now - (g.ts or 0) > Ledger.GONE_KEEP then st.gone[id] = nil end
+  end
+end
+
+-- Vanished auctions (only those of the house we are looking at: the owned list is per house), resolved against a
+-- complete list (D-095).
+local function ResolveGone(st, groups, house, me, now)
+  local owned, gone = st.owned, {}
+  for id, rec in pairs(owned) do
+    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) and Ledger.Mine(st, rec, me) then
+      gone[#gone + 1] = id
+    end
+  end
+  sort(gone)
+  for _, id in ipairs(gone) do
+    local rec = owned[id]
+    owned[id] = nil
+    if not (rec.done or rec.sold) then Resolve(st, id, rec, now) end
+  end
+  st.baselined = true
+  st.baselineBy = st.baselineBy or {}
+  st.baselineBy[me] = true
 end
 
 -- D-054: a mail invoice settles the inferred outcome of the owned-auction vanish it describes. They match on house,
@@ -363,12 +441,12 @@ function Ledger.OnOwnedUpdated()
   if not confident then return end
   local me = Me()
   if not me then return end -- D-083: without knowing whose list this is, read nothing from it
-  sessionUpdates = sessionUpdates + 1
   local st = State()
   st.baselineBy = st.baselineBy or {}
   if st.baselined and not st.baselineBy[me] and Ledger.Mine(st, { by = nil }, me) then st.baselineBy[me] = true end
   local owned = st.owned
   local now = GetServerTime()
+  PruneGone(st, now)
   local list = C_AuctionHouse.GetOwnedAuctions() or {}
   local groups, order = Group(list)
   for _, id in ipairs(order) do
@@ -376,6 +454,10 @@ function Ledger.OnOwnedUpdated()
     local live = g.live
     local rec = owned[id]
     if rec and rec.sold then rec.done, rec.sold = true, nil end -- record from before D-047
+    if not rec then
+      rec = Reappeared(st, id, now) -- D-095: booked as gone from an incomplete list: undo, don't post again
+      if rec then owned[id] = rec end
+    end
     if not rec then
       local qty = (live and live.quantity or 0) + g.soldQty
       local unit = live and (live.buyoutAmount or live.bidAmount)
@@ -413,23 +495,28 @@ function Ledger.OnOwnedUpdated()
       if rec.qty <= 0 then rec.done = true end
     end
   end
-  -- Vanished auctions (only those of the house we are looking at: the owned list is per house). The first list of
-  -- a visit can arrive empty before the server answers: never resolve anything from it. SPEC D-047.
-  if #list == 0 and sessionUpdates == 1 then return end
-  local gone = {}
-  for id, rec in pairs(owned) do
-    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) and Ledger.Mine(st, rec, me) then
-      gone[#gone + 1] = id
-    end
+  -- Vanishes (D-095, replacing D-047's "never trust the visit's first empty list"): only from a complete list, and an
+  -- empty one waits for the AH to close: a query in flight can show an empty list after a full one, and the list that
+  -- arrives after it is the truth. A visit's last list being empty is real (everything sold or expired).
+  visit.updates = (visit.updates or 0) + 1
+  if not Ledger.OwnedComplete() then visit.empty = nil return end
+  if #list == 0 then
+    visit.empty = { house = house, me = me }
+    -- Nothing listed is a fine baseline (new ids from here on are posts), except on the visit's first list, which can
+    -- arrive before the server has answered (D-047).
+    if visit.updates >= 2 then st.baselined, st.baselineBy[me] = true, true end
+    return
   end
-  sort(gone)
-  for _, id in ipairs(gone) do
-    local rec = owned[id]
-    owned[id] = nil
-    if not (rec.done or rec.sold) then Resolve(id, rec, now) end
-  end
-  st.baselined = true
-  st.baselineBy[me] = true
+  visit.empty = nil
+  ResolveGone(st, groups, house, me, now)
+end
+
+-- D-095: the visit ended on a complete empty list: everything of ours at that house is gone.
+function Ledger.CloseVisit()
+  local v = visit.empty
+  visit.empty = nil
+  if not (v and ns.db and v.me and v.me == Me()) then return end
+  ResolveGone(State(), {}, v.house, v.me, GetServerTime())
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -532,10 +619,13 @@ end
 
 H.OWNED_AUCTIONS_UPDATED = function() Ledger.OnOwnedUpdated() end
 
-function H.AUCTION_HOUSE_CLOSED() pendingBuy = nil pendingPost = nil end
+function H.AUCTION_HOUSE_CLOSED()
+  pendingBuy = nil pendingPost = nil
+  Ledger.CloseVisit()
+end
 
 function H.AUCTION_HOUSE_SHOW()
-  sessionUpdates = 0
+  visit.empty, visit.updates = nil, 0
   Ledger.Hook()
   -- One read-only refresh of our own listings (Blizzard throttles it). Without it, sales only show up once the
   -- player opens the Auctions tab. Switch off with WuweiDB.ledgerQuery = false. [TODO-INGAME] sorts argument.
@@ -642,6 +732,49 @@ function Ledger.Repair2()
   return n
 end
 
+-- One-time (D-095): drop the phantom pairs incomplete owned lists wrote before 0.21.1: a guessed settlement (sold,
+-- expired or cancel from the owned diff) followed later by a "post" of the SAME auctionID from the owned diff is an
+-- auction that never left. Both rows go; an invoice the phantom had settled is freed for Settle to match again.
+function Ledger.Repair3()
+  local db = ns.db
+  if not db or (db.ledgerRepair or 0) >= 3 then return 0 end
+  local l = db.ledger or {}
+  local OWNED_SRC = { OWNED_AUCTIONS_UPDATED = true, AUCTION_CANCELED = true }
+  local open, drop, freed = {}, {}, {} -- auctionID -> index of its latest guessed settlement
+  for i, e in ipairs(l) do
+    local id = e.auctionID
+    if id then
+      if SETTLE_KINDS[e.kind] and OWNED_SRC[e.src] and (e.inferred or e.settled or e.wasKind) and not e.partial then
+        open[id] = i
+      elseif e.kind == "post" and e.src == "OWNED_AUCTIONS_UPDATED" and open[id] then
+        local s = l[open[id]]
+        if s.itemID == e.itemID then
+          drop[open[id]], drop[i] = true, true
+          if s.settled then freed[id] = (freed[id] or 0) + 1 end
+        end
+        open[id] = nil
+      elseif e.kind == "post" then
+        open[id] = nil
+      end
+    end
+  end
+  for j = #l, 1, -1 do -- free the invoices the dropped phantoms had taken (newest first, one per phantom)
+    local inv = l[j]
+    if inv.kind == "invoice" and inv.settles and freed[inv.settles] and freed[inv.settles] > 0 then
+      freed[inv.settles] = freed[inv.settles] - 1
+      inv.settles = nil
+    end
+  end
+  local keep, n = {}, 0
+  for i, e in ipairs(l) do
+    if drop[i] then n = n + 1 else keep[#keep + 1] = e end
+  end
+  db.ledger = keep
+  db.ledgerRepair = 3
+  cache = nil
+  return n
+end
+
 function Ledger.Init()
   local db = ns.db
   db.ledger = db.ledger or {}
@@ -649,6 +782,7 @@ function Ledger.Init()
   State()
   Ledger.Repair()
   Ledger.Repair2()
+  Ledger.Repair3()
   pcall(Ledger.Settle) -- D-054: settles guesses made before their invoice was read (and before 0.6.1)
   if Ledger.events then return end
   local ev = CreateFrame("Frame")

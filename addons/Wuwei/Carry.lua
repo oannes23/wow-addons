@@ -321,10 +321,31 @@ function Carry.Lines(e, v)
   return { ns.Plan.Colorize("CARRY", head), body }
 end
 
--- Live listings for the item in Blizzard's sell frame. f = the active sell frame, isCommodity, itemID.
--- Items: the frame's own displayed key (`listDisplayedItemKey`, Blizzard_AuctionHouseItemSellFrame.lua:362); results
--- that contain your own auction are skipped. Commodities: units per result minus `numOwnerItems`.
-function Carry.Live(f, isCommodity, itemID, ask)
+-- The search key the item sell frame reads its listings under, built from the item itself the way Blizzard builds it
+-- (GetItemKeyFromItem, then AuctionHouseUtil.ConvertItemSellItemKey: equipment drops item level and suffix;
+-- Blizzard_AuctionHouseItemSellFrame.lua:357-363). 0.21.1: built from the ItemLocation instead of read from the frame's
+-- `listDisplayedItemKey`, whose itemID can differ from the bag item's (pet items) and which still holds the previous
+-- item during a pick: the old itemID comparison left the verdict on "wait" for good, so the fill never ran.
+function Carry.SellKey(loc)
+  local AH = C_AuctionHouse
+  if not (loc and AH and AH.GetItemKeyFromItem) then return nil end
+  local ok, key = pcall(AH.GetItemKeyFromItem, loc)
+  if not ok or type(key) ~= "table" then return nil end
+  local U = _G.AuctionHouseUtil
+  if U and U.ConvertItemSellItemKey then
+    local ok2, k2 = pcall(U.ConvertItemSellItemKey, key)
+    if ok2 and type(k2) == "table" then return k2 end
+  end
+  local info = AH.GetItemKeyInfo and AH.GetItemKeyInfo(key)
+  if info and info.isEquipment then key.itemLevel, key.itemSuffix = 0, 0 end
+  return key
+end
+
+-- Live listings for the item in Blizzard's sell frame. f = the active sell frame, isCommodity, itemID, ask, loc = the
+-- frame's ItemLocation. Items: results under Carry.SellKey(loc) (falling back to the frame's `listDisplayedItemKey`
+-- when there is no loc); results that contain your own auction are skipped. Commodities: units per result minus
+-- `numOwnerItems`.
+function Carry.Live(f, isCommodity, itemID, ask, loc)
   local AH = C_AuctionHouse
   local lowest, below, any, first = nil, 0, false, nil
   local step = (AH.SupportsCopperValues and not AH.SupportsCopperValues()) and 100 or 1
@@ -344,10 +365,13 @@ function Carry.Live(f, isCommodity, itemID, ask)
     return { lowest = lowest, below = below, first = first, step = step, ready = any or (AH.HasFullCommoditySearchResults
       and AH.HasFullCommoditySearchResults(itemID)) or false }
   end
-  local key = f and f.listDisplayedItemKey
-  -- The frame sets listDisplayedItemKey only after its base SetItem has run (ItemSellFrame.lua:362), so during the pick
-  -- it still holds the previous item's key and results: judge nothing until it is this item's (D-075).
-  if not key or (key.itemID and key.itemID ~= itemID) then return { ready = false, step = step } end
+  local key = Carry.SellKey(loc)
+  if not key then
+    key = f and f.listDisplayedItemKey
+    -- The frame sets listDisplayedItemKey only after its base SetItem has run (ItemSellFrame.lua:362), so during the
+    -- pick it still holds the previous item's key and results: judge nothing until it is this item's (D-075).
+    if not key or (key.itemID and key.itemID ~= itemID) then return { ready = false, step = step, why = "no key" } end
+  end
   local n = AH.GetNumItemSearchResults(key) or 0
   for i = 1, n do
     local r = AH.GetItemSearchResultInfo(key, i)
@@ -361,7 +385,7 @@ function Carry.Live(f, isCommodity, itemID, ask)
       end
     end
   end
-  return { lowest = lowest, below = below, first = first, step = step,
+  return { lowest = lowest, below = below, first = first, step = step, n = n,
     ready = any or (AH.HasFullItemSearchResults(key) and true) or false }
 end
 

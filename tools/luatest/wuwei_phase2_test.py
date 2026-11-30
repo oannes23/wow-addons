@@ -245,12 +245,14 @@ def test_ledger_events():
     g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("OWNED_AUCTIONS_UPDATED")
     e = L()[n + 3]
     assert (e.kind, e.auctionID, e.inferred) == ("sold", 911, None) and len(L()) == n + 3
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); assert len(L()) == n + 3   # vanishing after status Sold: no second entry
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED"); assert len(L()) == n + 3   # vanishing after status Sold: no second entry
     # Cancel via AUCTION_CANCELED (known from a post); unknown ids ignored
     cf.StartPost(cf, g.mkLoc(2589), 2, 100, 40); g.fire("AUCTION_HOUSE_AUCTION_CREATED", 950)
     g.fire("AUCTION_CANCELED", 950); g.fire("AUCTION_CANCELED", 123)
     assert [x.kind for x in tail(n + 3)] == ["post"]                     # pending until the owned list confirms (D-047)
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")                        # 950 gone: cancel confirmed
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")                        # empty list: waits for the close (D-095)
+    assert [x.kind for x in tail(n + 3)] == ["post"]
+    g.fire("AUCTION_HOUSE_CLOSED")                                       # the visit ended empty: 950 gone, cancel confirmed
     assert [(x.kind, x.qty, x.src) for x in tail(n + 3)] == [("post", 100, "AUCTION_HOUSE_AUCTION_CREATED"),
                                                              ("cancel", 100, "AUCTION_CANCELED")]
     # A post made elsewhere is seen by snapshot only (inferred)
@@ -334,13 +336,13 @@ def test_partial_sales():
     assert len(L()) == n + 1 and g.WuweiDB.ledgerState.owned[901].qty == 25
     snap(rt, g, A(901, 4338, 5, 400, 5000)); g.fire("OWNED_AUCTIONS_UPDATED")
     e = L()[n + 2]; assert (e.kind, e.qty, e.partial) == ("sold", 20, True)
-    g.server += 100; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")                                       # remainder vanishes
+    g.server += 100; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")                                       # remainder vanishes
     e = L()[n + 3]
     assert (e.kind, e.qty, e.partial, e.inferred) == ("sold", 5, None, True) and len(L()) == n + 3
     # Same remainder logic for expiry: the expired entry covers only what is left
     snap(rt, g, A(902, 2589, 100, 40, 300)); g.fire("OWNED_AUCTIONS_UPDATED")
     snap(rt, g, A(902, 2589, 60, 40, 200)); g.fire("OWNED_AUCTIONS_UPDATED")
-    g.server += 300; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    g.server += 300; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     tail = [(x.kind, x.qty, x.partial) for x in list(L().values())[-3:]]
     assert tail == [("post", 100, None), ("sold", 40, True), ("expired", 60, None)], tail
     # A Sold row alone states only its own units (D-047): 4 sold, the other 6 wait until the id leaves the list
@@ -349,7 +351,7 @@ def test_partial_sales():
     snap(rt, g, A(903, 4304, 4, 2000, 9000, 1)); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("OWNED_AUCTIONS_UPDATED")
     e = L()[m + 1]
     assert (e.kind, e.qty, e.unit, e.partial, e.inferred) == ("sold", 4, 500, None, None) and len(L()) == m + 1
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     e = L()[m + 2]; assert (e.kind, e.qty, e.inferred) == ("sold", 6, True) and len(L()) == m + 2
 
 
@@ -370,21 +372,21 @@ def test_commodity_partial_sale_d047():
     g.fire("OWNED_AUCTIONS_UPDATED"); assert len(L()) == 2                     # idempotent
     snap(rt, g, A(87349288, 6470, 56, 578, 85000)); g.fire("OWNED_AUCTIONS_UPDATED"); assert len(L()) == 2  # Sold row gone
     # Next visit: the first list arrives empty, then the real one. Nothing resolved, nothing re-posted.
-    g.fire("AUCTION_HOUSE_SHOW"); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    g.fire("AUCTION_HOUSE_SHOW"); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     snap(rt, g, A(87349288, 6470, 56, 578, 80000)); g.fire("OWNED_AUCTIONS_UPDATED")
     assert len(L()) == 2 and g.WuweiDB.ledgerState.owned[87349288].qty == 56
     # The other 56 sell later: a Sold row for them (with or without the old 21 row still showing)
     snap(rt, g, A(87349288, 6470, 21, 12138, 0, 1), A(87349288, 6470, 56, 32368, 0, 1))
     g.fire("OWNED_AUCTIONS_UPDATED")
     assert L()[2:] == [("sold", 56, 578, None, None)], L()
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); assert len(L()) == 3        # leaves the list quietly
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED"); assert len(L()) == 3        # leaves the list quietly
     # A real cancel: event, then the auction is gone
     snap(rt, g, A(5, 2589, 40, 30, 80000)); g.fire("OWNED_AUCTIONS_UPDATED")
-    g.fire("AUCTION_CANCELED", 5); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    g.fire("AUCTION_CANCELED", 5); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     assert L()[-1] == ("cancel", 40, 30, True, None)                          # a guess until a mail settles it (D-056)
     # The expiry event replaces the time guess
     snap(rt, g, A(6, 2589, 10, 30, 80000)); g.fire("OWNED_AUCTIONS_UPDATED")
-    g.fire("AUCTION_HOUSE_AUCTIONS_EXPIRED", 6); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    g.fire("AUCTION_HOUSE_AUCTIONS_EXPIRED", 6); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     e = list(g.WuweiDB.ledger.values())[-1]
     assert (e.kind, e.qty, e.src, e.inferred) == ("expired", 10, "AUCTION_HOUSE_AUCTIONS_EXPIRED", None)
     # An auction first seen already sold: unit from the Sold row's total
@@ -440,14 +442,14 @@ def test_house_confidence_guard():
     n = len(g.WuweiDB.ledger)
     owned_before = sorted(k for k in g.WuweiDB.ledgerState.owned.keys())
     g.zone = "Ratchet"
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     snap(rt, g, A(77, 2589, 3, 40, 9000)); g.fire("OWNED_AUCTIONS_UPDATED")
     assert len(g.WuweiDB.ledger) == n and sorted(g.WuweiDB.ledgerState.owned.keys()) == owned_before
     ns.Ledger.OnOwnedUpdated()                                        # direct call too
     assert len(g.WuweiDB.ledger) == n
     g.zone = "Orgrimmar"; snap(rt, g, A(2, 4304, 1, 8000, 9000)); g.fire("OWNED_AUCTIONS_UPDATED")   # confident again: works
     assert len(g.WuweiDB.ledger) == n and 2 in list(g.WuweiDB.ledgerState.owned.keys())
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); assert len(g.WuweiDB.ledger) == n + 1
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED"); assert len(g.WuweiDB.ledger) == n + 1
     # A fresh DB does not baseline while unconfident
     rt2, ns2, g2, _ = boot2(); g2.zone = "Ratchet"; g2.probeRate = None; ns2.House.ResetProbe()
     snap(rt2, g2, A(5, 4338, 1, 400, 9000)); g2.fire("OWNED_AUCTIONS_UPDATED")
@@ -511,13 +513,13 @@ def test_invoice_settles_vanish_d054():
     ns.Ledger.Add("invoice", 13927, 14, 800, "MAIL", rt.eval('{ outcome = "sold", house = 117, at = %d }' % (g.server + 600)))
     g.server += 86400
     g.fire("AUCTION_HOUSE_SHOW"); snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")      # first list empty: not trusted
-    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     e = [x for x in g.WuweiDB.ledger.values() if x.auctionID == 101623502 and x.kind != "post"]
     assert [(x.kind, x.qty, x.inferred, x.settled, x.wasKind) for x in e] == [("sold", 14, None, True, "expired")], \
         [(x.kind, x.qty, x.inferred) for x in e]
     # Without an invoice the guess stands (D-017), inferred
     snap(rt, g, A(5, 13927, 3, 800, 60)); g.fire("OWNED_AUCTIONS_UPDATED")
-    g.server += 3600; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED")
+    g.server += 3600; snap(rt, g); g.fire("OWNED_AUCTIONS_UPDATED"); g.fire("AUCTION_HOUSE_CLOSED")
     last = list(g.WuweiDB.ledger.values())[-1]
     assert (last.kind, last.inferred, last.settled) == ("expired", True, None)
     ns.House.Set("auto")

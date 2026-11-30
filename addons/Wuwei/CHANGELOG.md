@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.1
+- **Fix: phantom sales in the ledger** (SPEC D-095). Opening the AH or its Auctions tab could read your own-auctions list before the server finished sending it, and Wuwei booked every missing auction as sold, then as a new post a second later. Since 11-29 that roughly doubled the ledger's sales. Wuwei now waits for a complete list (`HasFullOwnedAuctionResults`), settles an empty list only when you close the AH, undoes a guess if the auction shows up again, and asks for the list once per visit instead of twice. On first load a one-time repair removes the phantom pairs already in the ledger.
+- **Fix: the post box fills the carry price again** (SPEC D-096). Item listings are now read under the item's own search key, so a pet item (or a frame whose key never matched) no longer leaves the verdict on "waiting for the listings".
+- `/wuwei post debug` prints what the post box saw and decided: settings, the item, its carry line, the listings, the verdict and the last few steps, including any error.
+- **Price check:** a typed price under 60 % of the cheapest listing, or over 3 times it, shows a red `CHECK PRICE` line in the post box.
+- The key banner shows how many of a sell line's item are in your bags (`×5 in bags`), not the buy quantity.
+
 ## 0.21.0
 - **Freshness line** (SPEC D-088). The panel header and `/wuwei status` show one line, the age of the plan data: plain up to 2 h, amber over 2 h, red over 6 h (`data 7h old: STALE, plan keys still work`). A plan with no readable timestamp reads `data age unknown`.
 - **Suggested** (SPEC D-089). On the bank alt, the pipeline's carry proposals show under the Wuwei panel at the auction house and beside the mailbox: up to 5 open, each with its reason, **Accept** and **Reject**. Accept changes the carry list at once, through the same edit path as the carry list window (add a line, change a quantity or ask, drop a line). Decisions are kept in `WuweiDB.proposalDecisions` (ids and a time, no names) and go back to the pipeline on the next `/reload`. `/wuwei suggest [on|off|accept <n>|reject <n>]`, and "Show Suggested" in the Orrery menu.

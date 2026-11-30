@@ -6,6 +6,7 @@
 - `/wuwei post debug` prints what the post box saw and decided: settings, the item, its carry line, the listings, the verdict and the last few steps, including any error.
 - **Price check:** a typed price under 60 % of the cheapest listing, or over 3 times it, shows a red `CHECK PRICE` line in the post box.
 - The key banner shows how many of a sell line's item are in your bags (`×5 in bags`), not the buy quantity.
+- **Snipes only list items a merchant actually buys** (SPEC D-097). Wuwei asks the game's own item tooltip for the sell price; an item with "No sell price" (Blinding Powder) leaves the Snipes tab and gets no vendor floor, and a row Wuwei can't verify yet says `(unverified)`. `/wuwei vendors check <itemID>` shows the verdict; `/wuwei vendors nosell <itemID>` marks one by hand.
 
 ## 0.21.0
 - **Freshness line** (SPEC D-088). The panel header and `/wuwei status` show one line, the age of the plan data: plain up to 2 h, amber over 2 h, red over 6 h (`data 7h old: STALE, plan keys still work`). A plan with no readable timestamp reads `data age unknown`.

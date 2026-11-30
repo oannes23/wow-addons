@@ -79,11 +79,55 @@ function Vendor.Value(id, h)
   return nil
 end
 
+-- D-097: does a merchant buy this item? Data/Uses.lua's ItemSparse price can be wrong (11-30: Blinding Powder, 125c
+-- there, refused by the merchant), so ask the game: the item tooltip's sell-price line (Enum.TooltipDataLineType.SellPrice,
+-- the line Blizzard's TooltipDataRules.SellPrice draws) or its "No sell price" line (ITEM_UNSELLABLE), then
+-- GetItemInfo's sell price of 0. Returns true, price | false | nil (not known yet: the item isn't cached, or the tooltip
+-- carries neither line). A "no" is remembered in WuweiDB.noVendor (also set by /wuwei vendor nosell).
+function Vendor.Sellable(id)
+  if type(id) ~= "number" then return nil end
+  local mem = ns.db and type(ns.db.noVendor) == "table" and ns.db.noVendor
+  if mem and mem[id] then return false end
+  local no = false
+  local TI, sellType = C_TooltipInfo, Enum and Enum.TooltipDataLineType and Enum.TooltipDataLineType.SellPrice
+  if TI and TI.GetItemByID then
+    local ok, data = pcall(TI.GetItemByID, id)
+    if ok and type(data) == "table" and type(data.lines) == "table" then
+      for _, line in ipairs(data.lines) do
+        if type(line) == "table" then
+          if sellType and line.type == sellType and type(line.price) == "number" and line.price > 0 then
+            return true, line.price
+          end
+          if _G.ITEM_UNSELLABLE and line.leftText == _G.ITEM_UNSELLABLE then no = true end
+        end
+      end
+    end
+  end
+  if not no then
+    local ok, sell = pcall(function() return select(11, C_Item.GetItemInfo(id)) end)
+    if ok and sell == 0 then no = true end
+  end
+  if no then
+    if ns.db then
+      ns.db.noVendor = type(ns.db.noVendor) == "table" and ns.db.noVendor or {}
+      ns.db.noVendor[id] = GetServerTime and GetServerTime() or true
+    end
+    return false
+  end
+  return nil
+end
+
 -- The vendor price from ItemSparse (Data/Uses.lua) only, or nil. For decisions that are only safe on the true value
--- (VENDOR rows, the snipe's vendor floor: D-077); GetItemInfo's value can be 4x too high (P-011).
+-- (VENDOR rows, the snipe's vendor floor: D-077); GetItemInfo's value can be 4x too high (P-011). Nil when the game
+-- says no merchant buys it, and never above the tooltip's own sell price (D-097).
 function Vendor.TrueSell(id)
   local d = ns.Exits and ns.Exits.Decode(id)
-  return d and d.sell and d.sell > 0 and d.sell or nil
+  local sell = d and d.sell and d.sell > 0 and d.sell or nil
+  if not sell then return nil end
+  local yes, tip = Vendor.Sellable(id)
+  if yes == false then return nil end
+  if tip and tip < sell then sell = tip end
+  return sell
 end
 
 -- Vendor sell price (what a vendor pays you; it sets the deposit): ItemSparse via Data/Uses.lua, else GetItemInfo
@@ -492,9 +536,22 @@ function Vendor.Slash(cmd, arg)
   if cmd == "vendor" then
     if arg == "on" then ns.db.vendor = true elseif arg == "off" then ns.db.vendor = false
     elseif arg == "" then ns.db.vendor = ns.db.vendor == false
-    else return Say(L["usage: /wuwei vendor [on|off]  ·  /wuwei vendors [clear]"]) end
+    else return Say(L["usage: /wuwei vendor [on|off]  ·  /wuwei vendors [clear | check <itemID> | nosell <itemID>]"]) end
     if not Vendor.On() then Vendor.Hide() end
     return Say(format(L["vendor flips: %s"], ns.db.vendor == false and "off" or "on"))
+  end
+  local sub, idArg = arg:match("^(%a+)%s+(%d+)")
+  if sub == "check" or sub == "nosell" then -- D-097
+    local id = tonumber(idArg)
+    if sub == "nosell" then
+      ns.db.noVendor = type(ns.db.noVendor) == "table" and ns.db.noVendor or {}
+      ns.db.noVendor[id] = GetServerTime and GetServerTime() or true
+    end
+    local yes, tip = Vendor.Sellable(id)
+    local name = C_Item.GetItemNameByID(id) or ("item " .. id)
+    if yes then return Say(format(L["%s: a merchant pays %s"], name, ns.Plan.Money(tip))) end
+    if yes == false then return Say(format(L["%s: no merchant buys it (left out of snipes and vendor floors)"], name)) end
+    return Say(format(L["%s: sell price not known yet (hover the item once, then check again)"], name))
   end
   if arg == "clear" then
     ns.db.vendorStock = {}

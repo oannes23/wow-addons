@@ -54,8 +54,17 @@ function Snipes.Vendor(house)
   local d, out = Snipes.Data(), {}
   local list = d and type(d.vendor) == "table" and house and d.vendor[house]
   if type(list) ~= "table" then return out end
+  local V = ns.Vendor
   for _, raw in ipairs(list) do
     local e = CleanVendor(raw)
+    if e and V and V.Sellable then
+      -- D-097: the game, not the pipeline's ItemSparse price, decides whether a merchant buys it
+      local yes, tip = V.Sellable(e.id)
+      if yes == false then e = nil
+      elseif yes == nil then e.unverified = true
+      elseif tip and tip < e.vendor then e = nil -- the merchant pays less than the listing was judged against
+      end
+    end
     if e then out[#out + 1] = e end
     if #out >= Snipes.MAX_VENDOR then break end
   end
@@ -136,6 +145,7 @@ function Snipes.Rows(house, limit)
     for i = 1, math.min(#vendor, math.max(room, 0)) do
       local e = vendor[i]
       local parts = { format(L["vendor %s"], M(e.vendor)) }
+      if e.unverified then parts[1] = parts[1] .. " " .. L["(unverified)"] end
       if e.perUnit then parts[#parts + 1] = format(L["+%s/u"], M(e.perUnit)) end
       if e.share then parts[#parts + 1] = format(L["under vendor %d%% of hrs"], floor(e.share * 100 + 0.5)) end
       if e.units then parts[#parts + 1] = format(L["%d u/7d"], e.units) end

@@ -635,6 +635,17 @@ SNIPES_EXTRA = r"""
 ICONS = { [4304] = 136235, [4338] = 132911, [3357] = 134187 }
 C_Item.GetItemIconByID = function(id) return ICONS[id] end
 C_Item.GetItemQualityByID = function(id) return 2 end
+-- D-097: the game's sell price, from the item tooltip (SellPrice line, or "No sell price")
+Enum = Enum or {}
+Enum.TooltipDataLineType = Enum.TooltipDataLineType or { SellPrice = 11 }
+ITEM_UNSELLABLE = "No sell price"
+SELL = { [4304] = 12000, [4338] = 800, [2589] = 300, [2772] = 500 }
+C_TooltipInfo = { GetItemByID = function(id)
+  local p = SELL[id]
+  if p == nil then return nil end
+  if p == 0 then return { lines = { { type = 0, leftText = "Item" }, { type = 0, leftText = ITEM_UNSELLABLE } } } end
+  return { lines = { { type = 0, leftText = "Item" }, { type = Enum.TooltipDataLineType.SellPrice, price = p } } }
+end }
 tipLines = {}
 GameTooltip = { SetOwner = function() tipLines = {} end, AddLine = function(self, s) tipLines[#tipLines + 1] = s end,
   Show = function() end, Hide = function() end }

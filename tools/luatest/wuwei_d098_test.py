@@ -29,6 +29,13 @@ function hooksecurefunc(a, b, c)
 end
 date = date or os.date
 function sell(id, qty, price) BB[#BB + 1] = { id = id, qty = qty, price = price } if #BB > 12 then table.remove(BB, 1) end end
+purse = 100000
+function GetMoney() return purse end
+timers = {}
+C_Timer = C_Timer or {}
+C_Timer.After = function(_, f) timers[#timers + 1] = f end
+function runTimers() local t = timers timers = {} for _, f in ipairs(t) do f() end end
+function paid(c) purse = purse + c fire("PLAYER_MONEY") end
 """
 
 
@@ -135,6 +142,66 @@ def test_pnl_counts_merchant_money_and_a_buyback_undoes_it():
     assert (r.vendorRevenue, r.cogs, r["items"][4338].qty, r["items"][4338].cost) == (0, 0, 10, 500)
     assert r.epoch.cash == 10000 - 500 and r.epoch.realized == 0
     assert any("merchant" in p1.strip_colors(line) for line in ns.Ledger.Summary().values())
+
+
+def full_of_cod(g):
+    for _ in range(12):
+        g.sell(6362, 20, 80)
+    g.fire("MERCHANT_SHOW")
+
+
+def test_full_list_identical_stacks_are_caught_by_the_purse():
+    """D-099: 12 stacks of 20 cod on the list; selling more identical stacks leaves the multiset unchanged."""
+    rt, ns, g = boot()
+    full_of_cod(g)
+    for _ in range(3):
+        g.sell(6362, 20, 80)
+        g.paid(80)
+        g.fire("MERCHANT_UPDATE")                          # the diff sees nothing
+    assert rows(g, "vendor") == []
+    g.runTimers()                                          # one settle after the last rise
+    assert [(e.itemID, e.qty, e.total) for e in rows(g, "vendor")] == [(6362, 20, 80)] * 3
+    g.runTimers()
+    g.fire("MERCHANT_CLOSED")
+    assert len(rows(g, "vendor")) == 3                     # settled once, never twice
+
+
+def test_money_before_or_after_the_diff_is_no_extra_sale():
+    for money_first in (True, False):
+        rt, ns, g = boot()
+        full_of_cod(g)
+        g.sell(4338, 5, 400)                               # a different stack: the diff sees it
+        if money_first:
+            g.paid(400)
+            g.fire("MERCHANT_UPDATE")
+        else:
+            g.fire("MERCHANT_UPDATE")
+            g.runTimers()                                  # settle before the money: the shortfall carries
+            g.paid(400)
+        g.runTimers()
+        g.fire("MERCHANT_CLOSED")
+        assert [(e.itemID, e.total) for e in rows(g, "vendor")] == [(4338, 400)], money_first
+
+
+def test_one_rise_for_many_seen_sales_and_odd_income_add_nothing():
+    rt, ns, g = boot()
+    full_of_cod(g)
+    for i in range(3):
+        g.sell(2589, 1, 5 + i)                             # "sell all junk": three slots, one purse event
+    g.paid(5 + 6 + 7)
+    g.fire("MERCHANT_UPDATE")
+    g.paid(33)                                             # a refund or other income: no multiple of the newest slot
+    g.fire("MERCHANT_CLOSED")                              # Close settles without waiting for the timer
+    assert len(rows(g, "vendor")) == 3
+
+
+def test_the_purse_never_adds_sales_while_the_list_has_room():
+    rt, ns, g = boot()
+    g.sell(6362, 20, 80)
+    g.fire("MERCHANT_SHOW")
+    g.paid(80)                                             # money with no new slot on a list that could grow
+    g.fire("MERCHANT_CLOSED")
+    assert rows(g, "vendor") == []
 
 
 def test_no_protected_merchant_calls():

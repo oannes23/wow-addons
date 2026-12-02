@@ -397,8 +397,7 @@ function Carry.StatusLine()
   if not c then return L["carry list: none (Data/Carry.lua missing)"] end
   local age = Carry.Age()
   local state = (ns.db and ns.db.carry == false) and L["off"] or (Carry.On() and L["on"] or L["stale, ignored"])
-  return format(L["carry list: %s · %d items · %s old · post fill %s"], state, #c.items,
-    age and ns.Plan.AgeText(age) or "?", (ns.db and ns.db.postFill) and L["on"] or L["off"])
+  return format(L["carry list: %s · %d items · %s old"], state, #c.items, age and ns.Plan.AgeText(age) or "?")
 end
 
 function Carry.ListLines(house)

@@ -166,7 +166,7 @@ end
 
 ----------------------------------------------------------------------------------------------------
 -- Trace (0.21.1): the post box runs inside a pcall'd hook, so a failure used to be invisible. Each decision of the
--- update and the fill goes into a small ring; `/wuwei post debug` prints it with the current state.
+-- update and each Accept price set goes into a small ring; `/wuwei post debug` prints it with the current state.
 ----------------------------------------------------------------------------------------------------
 Post.TRACE_MAX = 30
 Post.trace = {}
@@ -202,63 +202,73 @@ function Post.Guard(unit, lowest, ask, floor)
   return nil
 end
 
--- Listing mode (SPEC D-073, D-075): with `/wuwei post fill on`, the carry verdict's price goes into Blizzard's price box.
--- Never from inside the UpdatePostState hook: Blizzard's LargeMoneyInputFrame:SetAmount writes copper, silver, gold in
--- turn and each write fires UpdatePostState (Blizzard_MoneyFrame/Shared/MoneyInputFrame.lua:101), so a fill made there
--- is overwritten by the rest of Blizzard's write (the 0.14.0 "fills once per /reload" bug). Post.Update only schedules
--- the fill for the next frame (C_Timer.After 0), outside Blizzard's call stack.
--- Fill when the box is empty, holds one of Blizzard's own values (its default price, the cheapest listing, the cheapest
--- other listing), or holds our earlier fill for this item and the verdict has moved. A price you typed stays.
--- On by default (D-077): ~8 Post clicks after a fill went through on 11-28, so taint doesn't block them [INGAME n~8].
-function Post.Fill(s, v, live)
-  if not (ns.db and ns.db.postFill == true and v and v.price) then return false end
+-- Price key (SPEC D-101, replaces the D-073/D-077 auto-fill): Accept (`]`) with an item in Blizzard's Sell tab sets
+-- the price box to the carry verdict's price. One explicit press, so no timing: the press runs outside Blizzard's
+-- UpdatePostState call stack, where a write is overwritten by the rest of LargeMoneyInputFrame:SetAmount (D-075), and
+-- nothing guesses whether a price was typed. Post clicks after an addon SetAmount go through [INGAME 11-28, n~8].
+--   post / undercut: set the verdict price.
+--   hold: say why; a second press within HOLD_CONFIRM seconds on the same item sets the plan ask anyway (it queues
+--         behind the cheaper listing; your deposit, your call).
+--   wait: the item's listings aren't loaded yet; press again.
+-- Not on the carry list at this house (or not trading here): the box is left alone and the press says so.
+Post.HOLD_CONFIRM = 5
+
+local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+
+-- The carry line for the item in the sell frame, at its sell house and on a trading character, or nil.
+local function Line(s)
+  local Carry = ns.Carry
+  if not (Carry and s.house) then return nil end
+  if ns.Role and not ns.Role.Trading() then return nil end -- D-081
+  local e = Carry.Item(s.itemID)
+  if e and e.to ~= s.house then return nil end -- D-079
+  return e
+end
+
+function Post.SetPrice(s, price)
   local input = s.frame and s.frame.PriceInput
-  if not (input and input.SetAmount) then Post.Trace("fill: no PriceInput:SetAmount on the frame") return false end
-  local key = s.itemID .. ":" .. tostring(s.slotKey)
-  local cur = s.unit or 0
-  if cur == v.price then Post.filled, Post.filledPrice = key, v.price return false end
-  local def
-  if s.frame.GetDefaultPrice then
-    local ok, d = pcall(s.frame.GetDefaultPrice, s.frame)
-    if ok then def = d end
-  end
-  local auto = cur == 0 or cur == def or (live and (cur == live.first or cur == live.lowest))
-    or (Post.filled == key and cur == Post.filledPrice)
-  if Post.filled == key and not auto then -- you typed this price: leave it
-    Post.Trace("fill: %d kept (typed; box %d, ours %d)", s.itemID, cur, v.price)
-    return false
-  end
-  Post.filled, Post.filledPrice = key, v.price
-  local ok, err = pcall(input.SetAmount, input, v.price)
-  Post.Trace("fill: %d %d -> %d %s", s.itemID, cur, v.price, ok and "ok" or ("ERROR " .. tostring(err)))
+  if not (input and input.SetAmount) then Post.Trace("set: no PriceInput:SetAmount on the frame") return false end
+  local ok, err = pcall(input.SetAmount, input, price)
+  Post.Trace("set: %d %d -> %d %s", s.itemID, s.unit or 0, price, ok and "ok" or ("ERROR " .. tostring(err)))
   return ok
 end
 
--- The deferred half of the fill: re-read the frame and re-judge, then fill. One pending run at a time.
-function Post.RunFill()
-  Post.fillPending = false
+-- Returns false when no item is in the sell frame (the key then does its usual job), true when it handled the press.
+function Post.KeyPress()
   local s = Post.Read()
-  local Carry = ns.Carry
-  if not (s and Carry and s.house) then Post.Trace("runfill: no item or house") return end
-  if ns.Role and not ns.Role.Trading() then Post.Trace("runfill: role %s, not trading", ns.Role.Me()) return end -- D-081
-  local e = Carry.Item(s.itemID)
-  if not e then Post.Trace("runfill: %d not on the carry list", s.itemID) return end
-  if e.to ~= s.house then Post.Trace("runfill: %d sells at %d, this is %d", s.itemID, e.to, s.house) return end -- D-079
-  local live = Carry.Live(s.frame, s.isCommodity, s.itemID, e.ask, s.loc)
-  local v = Carry.Verdict(e, live, ns.Ledger.CostBasis(s.itemID))
-  if not v.price then Post.Trace("runfill: %d verdict %s (%s)", s.itemID, v.action, tostring(live.why or "")) return end
-  Post.Fill(s, v, live) -- its SetAmount fires Blizzard's UpdatePostState, which refreshes the box (" · filled")
-end
-
-function Post.ScheduleFill()
-  if Post.fillPending then return end
-  local T = _G.C_Timer
-  if not (T and T.After) then Post.Trace("fill: no C_Timer") return end -- filling inline is the bug D-075 fixes
-  Post.fillPending = true
-  T.After(0, function()
-    local ok, err = pcall(Post.RunFill)
-    if not ok then Post.fillPending = false Post.Trace("runfill ERROR %s", tostring(err)) end
-  end)
+  if not s then return false end
+  local Money, name = ns.Plan.Money, C_Item.GetItemNameByID and C_Item.GetItemNameByID(s.itemID) or ("item " .. s.itemID)
+  local e = Line(s)
+  if not e then
+    Say(format(L["%s isn't on the carry list for this house: price left as it is."], name))
+    return true
+  end
+  local live = ns.Carry.Live(s.frame, s.isCommodity, s.itemID, e.ask, s.loc)
+  local v = ns.Carry.Verdict(e, live, ns.Ledger.CostBasis(s.itemID))
+  local price
+  if v.action == "wait" then
+    Say(format(L["%s: listings still loading; press again."], name))
+    return true
+  elseif v.action == "hold" then
+    local now, key = GetTime and GetTime() or 0, s.itemID .. ":" .. tostring(s.slotKey)
+    if Post.holdKey == key and now - (Post.holdAt or 0) <= Post.HOLD_CONFIRM then
+      price, Post.holdKey = e.ask, nil
+    else
+      Post.holdKey, Post.holdAt = key, now
+      Say(format(L["%s: %s Press again within %ds to set the plan ask %s anyway."], name, v.text, Post.HOLD_CONFIRM,
+        Money(e.ask)))
+      return true
+    end
+  else
+    price = v.price
+  end
+  Post.holdKey = nil
+  if Post.SetPrice(s, price) then
+    Say(format(L["%s: price set to %s. Check it, then use Blizzard's Post button."], name, Money(price)))
+  else
+    Say(format(L["%s: could not set the price (see /wuwei post debug); type %s."], name, Money(price)))
+  end
+  return true
 end
 
 local function Build()
@@ -323,8 +333,8 @@ function Post.Update()
     if v.action == "hold" and s.unit and s.unit > 0 then -- D-100: say what Post would list at
       head[2] = head[2] .. format(L[" · box %s"], ns.Plan.Money(s.unit))
     end
-    if v.price and ns.db.postFill == true then
-      if s.unit == v.price then head[#head] = head[#head] .. L[" · filled"] else Post.ScheduleFill() end
+    if v.price then -- D-101: the Accept key sets it
+      head[#head] = head[#head] .. (s.unit == v.price and L[" · set"] or L[" · press Accept to set"])
     end
     table.insert(lines, 1, head[2])
     table.insert(lines, 1, head[1])
@@ -352,8 +362,7 @@ Post.SafeUpdate = SafeUpdate
 function Post.DebugLines()
   local out, db = {}, ns.db or {}
   local Role, Carry = ns.Role, ns.Carry
-  out[#out + 1] = format("post helper %s · fill %s · role %s · house %s · carry %s", tostring(db.post),
-    tostring(db.postFill), Role and Role.Me() or "-", tostring(ns.House.Detect()), Carry and Carry.StatusLine() or "-")
+  out[#out + 1] = format("post helper %s · role %s · house %s · carry %s", tostring(db.post), Role and Role.Me() or "-", tostring(ns.House.Detect()), Carry and Carry.StatusLine() or "-")
   local ok, s = pcall(Post.Read)
   if not ok then
     out[#out + 1] = "read ERROR " .. tostring(s)
@@ -402,7 +411,7 @@ function Post.Init()
   ev:RegisterEvent("COMMODITY_SEARCH_RESULTS_UPDATED")
   ev:SetScript("OnEvent", function(_, event)
     if event == "AUCTION_HOUSE_SHOW" then Post.Hook()
-    elseif event == "AUCTION_HOUSE_CLOSED" then Post.Hide() Post.filled, Post.lastVerdict = nil, nil
+    elseif event == "AUCTION_HOUSE_CLOSED" then Post.Hide() Post.holdKey, Post.lastVerdict = nil, nil
     elseif Post.frame and Post.frame:IsShown() then SafeUpdate() end
   end)
   Post.events = ev

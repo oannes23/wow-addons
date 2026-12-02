@@ -37,6 +37,7 @@ Markets.lua
 Shop.lua
 Vendor.lua
 MerchantLog.lua
+Inventory.lua
 Panel.lua
 Suggest.lua
 Steals.lua

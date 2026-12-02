@@ -19,7 +19,6 @@ local DEFAULTS = {
   prices = "full", -- two-house price block on item tooltips: "full" | "short" | "off" (SPEC D-044)
   vendor = true, -- vendor flip alerts at merchants (SPEC D-061); WuweiDB.vendorStock remembers limited-stock flips
   carry = true, -- carry list (Data/Carry.lua, SPEC D-073): key queue, tooltip line, listing verdict
-  postFill = true, -- listing mode fills Blizzard's price box with the carry verdict (D-073; on by default since D-077)
   snipeGold = 200000, -- D-074: most copper one snipe quote may spend (20g)
   house = nil, -- manual override (house id); nil = auto-detect
 }
@@ -30,9 +29,7 @@ local function InitDB()
   for k, v in pairs(DEFAULTS) do
     if db[k] == nil then db[k] = v end
   end
-  -- D-077: post fill was opt-in and InitDB stored its old default (false), so a saved false can't tell "never chose"
-  -- from "turned off". Turn it on once; `/wuwei post fill off` afterwards sticks (postFillSet).
-  if not db.postFillSet then db.postFill, db.postFillSet = true, true end
+  db.postFill, db.postFillSet = nil, nil -- D-101: the auto-fill is gone (Accept sets the price); drop its settings
   ns.db = db
 end
 
@@ -109,13 +106,10 @@ local function Do(cmd, rest)
     Probe()
   elseif cmd == "post" then
     local sub, arg = rest:lower():match("^(%S*)%s*(%S*)")
-    if sub == "fill" then -- listing mode (D-073): price fill, on by default (D-077)
-      if arg == "on" then ns.db.postFill = true elseif arg == "off" then ns.db.postFill = false
-      else ns.db.postFill = not ns.db.postFill end
-      Say(format("post fill: %s%s", ns.db.postFill and "on" or "off", ns.db.postFill
-        and " (the carry verdict's price goes into Blizzard's price box; if a Post click is ever blocked, turn it off)" or ""))
+    if sub == "fill" then -- D-101: the auto-fill is gone
+      Say(L["Post fill was replaced: with an item in the Sell tab, press Accept to set the carry price."])
       return
-    elseif sub == "debug" then -- 0.21.1: why the box did or didn't fill
+    elseif sub == "debug" then -- 0.21.1: what the post box saw and decided
       for _, line in ipairs(ns.Post.DebugLines()) do Say(line) end
       return
     end
@@ -201,6 +195,8 @@ local function Do(cmd, rest)
     Say(format(L["reposts: %s (%d offered at this house)"], ns.db.reposts == false and L["off"] or L["on"],
       ns.Repost.Count(ns.House.Detect())))
     if ns.Keys.Rebuild then ns.Keys.Rebuild() ns.Keys.Banner.Refresh() end
+  elseif cmd == "stock" then -- D-102: the bank alt's inventory snapshot
+    for _, line in ipairs(ns.Inventory.Slash(rest)) do Say(line) end
   elseif cmd == "partner" then -- D-086
     Say(ns.MailHand.Slash(rest))
   elseif cmd == "list" then -- D-082
@@ -214,8 +210,8 @@ local function Do(cmd, rest)
       Say("usage: /wuwei prices [full | short | off]  (no argument cycles)")
     end
   else
-    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [fill on|off] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -255,9 +251,6 @@ local function OrreryOptions()
     { type = "toggle", label = L["Sync button reloads the UI"], get = function() return ns.db.syncReload ~= false end,
       set = function(v) Do("sync", v and "on" or "off") end,
       tip = L["Off: the Sync button only prints the /reload hint."] },
-    { type = "toggle", label = L["Fill the carry price when posting"], get = function() return ns.db.postFill == true end,
-      set = function(v) Do("post", "fill " .. (v and "on" or "off")) end,
-      tip = L["Writes the verdict's price into Blizzard's price box. Turn off if a Post click is ever blocked."] },
     { type = "toggle", label = L["Shuttle plays"], get = function() return ns.db.shuttle end,
       set = function(v) Do("shuttle", v and "on" or "off") end,
       tip = L["Buy at your faction house, sell at Blackwater."] },

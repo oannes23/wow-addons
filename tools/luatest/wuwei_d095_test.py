@@ -143,7 +143,7 @@ def carry_boot():
     items = ns.CARRY["items"]
     items[len(items) + 1] = rt.eval("{ id = 11474, buyMax = 1200, qty = 0, ask = 7999 }")
     pc.at_blackwater(g)
-    g.WuweiDB.postFill = True
+    g.AuctionHouseFrame.shown = True
     return rt, ns, g
 
 
@@ -157,10 +157,10 @@ def test_fill_uses_the_items_own_key():
     itf.shown = True; itf.item = g.mkLoc(11474); itf.dur = 2; itf.qty = 1; itf.price = 8000
     itf.listDisplayedItemKey = rt.eval("{ itemID = 82800, battlePetSpeciesID = 7 }")
     itf.UpdatePostState(itf)
-    g.flushTimers()
+    g.Wuwei_Accept()                                          # D-101: the key sets it
     assert itf.price == 7999, (itf.price, list(ns.Post.trace.values()))
-    assert "filled" in pc.box(g), pc.box(g)
-    assert any("fill: 11474 8000 -> 7999 ok" in t for t in ns.Post.trace.values()), list(ns.Post.trace.values())
+    assert " · set" in pc.box(g), pc.box(g)
+    assert any("set: 11474 8000 -> 7999 ok" in t for t in ns.Post.trace.values()), list(ns.Post.trace.values())
     # During a pick the next item's listings aren't loaded yet: no judgement on the previous item's
     live = ns.Carry.Live(itf, False, 16051, 87000, g.mkLoc(16051))
     assert not live.ready
@@ -201,7 +201,6 @@ def test_price_guard():
     g.mkPriceInput(itf)
     itf.shown = True; itf.item = g.mkLoc(16051); itf.price = 81300
     itf.listDisplayedItemKey = g.C_AuctionHouse.MakeItemKey(16051)
-    g.WuweiDB.postFill = False
     itf.UpdatePostState(itf)
     assert "! CHECK PRICE: 8g 13s is under 60%" in pc.box(g), pc.box(g)
 

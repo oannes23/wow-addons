@@ -24,14 +24,13 @@ def test_hold_with_blizzards_prefill_is_flagged():
     """12-01: another listing far under the floor; Wuwei held, Blizzard's pre-fill of that price stayed and was posted."""
     rt, ns, g = pc.boot()
     pc.at_blackwater(g)
-    g.WuweiDB.postFill = True
     rt.execute("ITEMS[7976] = { { 40000 } }")
     itf = pc.sell_item(g, g.AuctionHouseFrame, 7976, price=40000)  # Blizzard's default: the cheapest listing's price
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey); g.flushTimers()
     txt = pc.box(g)
     assert "HOLD" in txt and " · box 4g" in txt, txt
     assert "CHECK PRICE: 4g is under your carry floor 7g 90s 40c" in txt, txt
-    assert len(g.filledWith) == 0 and itf.price == 40000              # still advice only: the box is untouched
+    assert len(g.filledWith) == 0 and itf.price == 40000              # nothing written without the key
     itf.price = 98800; itf.UpdatePostState(itf)                       # the player types the ask: the warning goes
     txt = pc.box(g)
     assert "CHECK PRICE" not in txt and " · box 9g 88s" in txt, txt

@@ -346,7 +346,7 @@ local function OpenSell(play)
       for slot = 1, C_Container.GetContainerNumSlots(bag) do
         if C_Container.GetContainerItemID(bag, slot) == play.id then
           local ok = pcall(ahf.SetPostItem, ahf, ItemLocation:CreateFromBagAndSlot(bag, slot))
-          Say(format(L["%s: sell flow opened. Floor ≥ %s; check the Wuwei box for fees, then use Blizzard's Post button."],
+          Say(format(L["%s: sell flow opened. Floor ≥ %s; press Accept to set the carry price, then use Blizzard's Post button."],
             ItemName(play.id), ns.Plan.Money(it.sellMin)))
           if not ok then Say(L["Could not select the item automatically; pick it in the Sell tab."]) end
           return
@@ -441,6 +441,7 @@ end
 
 local function AcceptImpl()
   if not AHOpen() then Say(L["Open the auction house first."]) return end
+  if ns.Post and ns.Post.KeyPress() then return end -- D-101: an item in the Sell tab: Accept sets its carry price
   if Keys.snipe.phase ~= "idle" then Say(L["A snipe is in progress; press the snipe key to finish it."]) return end
   local play = Current()
   if not play then

@@ -233,7 +233,7 @@ def test_post_box_listing_mode():
     rt.execute("ITEMS[7976] = { { 1870000 }, { 95000, 1, true } }")  # someone's wall at 187g; our own 9g50s skipped
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
     assert "cheapest other 187g: post at the plan ask 9g 88s · net +3g 49s 80c/u" in box(g), box(g)
-    assert len(g.filledWith) == 0, "fill is opt-in"
+    assert len(g.filledWith) == 0, "nothing is written without the key"
     rt.execute("ITEMS[7976] = { { 90000 }, { 95000 } }")
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
     assert "undercut since the plan: cheapest 9g (2 under the ask) → post at 8g 99s 99c" in box(g), box(g)
@@ -244,44 +244,62 @@ def test_post_box_listing_mode():
     assert "CARRY" not in box(g)
 
 
-def test_fill_opt_in():
+def test_accept_sets_the_price():
+    """D-101: the Accept key sets the carry price; nothing is written until it is pressed."""
     rt, ns, g = boot()
     at_blackwater(g)
     ah = g.AuctionHouseFrame
-    g.WuweiDB.postFill = True
+    ah.shown = True
     rt.execute("ITEMS[7976] = { { 90000 } }")
     itf = sell_item(g, ah, 7976, price=90000)                   # Blizzard's default: the cheapest listing's price
-    assert len(g.filledWith) == 0, "never fills inside the UpdatePostState hook (D-075)"
-    g.flushTimers()
-    assert list(g.filledWith.values()) == [89999] and itf.price == 89999, (list(g.filledWith.values()), itf.price)
-    assert "filled" in box(g)
-    itf.price = 85000; itf.UpdatePostState(itf); g.flushTimers()   # the player typed a price: leave it
-    assert list(g.filledWith.values()) == [89999] and itf.price == 85000
-    g.blizzSet(itf, 90000); g.flushTimers()                      # Blizzard re-selected its best entry: fill again
-    assert list(g.filledWith.values()) == [89999, 89999] and itf.price == 89999
-    rt.execute("ITEMS[7976] = { { 70000 } }")                   # undercut below the floor: HOLD, nothing filled
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey); g.flushTimers()
-    assert "HOLD" in box(g) and len(g.filledWith) == 2
+    assert len(g.filledWith) == 0 and "press Accept to set" in box(g), box(g)
+    g.Wuwei_Accept()
+    assert list(g.filledWith.values()) == [89999] and itf.price == 89999, (list(g.filledWith.values()), itf.price)
+    assert " · set" in box(g), box(g)
+    itf.price = 85000; itf.UpdatePostState(itf); g.flushTimers()   # a typed price stays until the next press
+    assert itf.price == 85000
+    g.Wuwei_Accept()
+    assert itf.price == 89999
+    # HOLD: the first press explains and writes nothing; a second press sets the plan ask anyway.
+    rt.execute("ITEMS[7976] = { { 70000 } }")
+    g.blizzSet(itf, 70000)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    n = len(g.filledWith)
+    g.Wuwei_Accept()
+    assert len(g.filledWith) == n and itf.price == 70000
+    g.Wuwei_Accept()
+    assert itf.price == 98800 and len(g.filledWith) == n + 1
+    # Not on the carry list: the box is left alone.
+    rt.execute("ITEMS[4338] = { { 900 } }")
+    pick(g, itf, 4338); g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    n = len(g.filledWith)
+    g.Wuwei_Accept()
+    assert len(g.filledWith) == n and itf.price == 10000
+    # No item in the sell frame: Accept does its usual job (the press isn't taken).
+    itf.shown = False
+    assert ns.Post.KeyPress() is False
 
 
-def test_fill_every_item_not_just_the_first():
-    # The 0.14.0 bug: after the first item, picking the next one judged it on the previous item's listings and filled
-    # inside Blizzard's default-price write, which then overwrote silver and gold; the item was marked filled for good.
+def test_accept_on_every_item_not_just_the_first():
+    # The 0.14.0 bug: after the first item, picking the next one judged it on the previous item's listings. The key
+    # must judge each item on its own listings.
     rt, ns, g = boot()
     at_blackwater(g)
     ah = g.AuctionHouseFrame
-    g.WuweiDB.postFill = True
+    ah.shown = True
     rt.execute("ITEMS[7976] = { { 1870000 } }; ITEMS[16051] = { { 94100 } }; ITEMS[3357] = { { 12000 } }")
-    itf = sell_item(g, ah, 7976, price=10000); g.flushTimers()
+    itf = sell_item(g, ah, 7976, price=10000)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    g.Wuwei_Accept()
     assert itf.price == 98800                                   # Spike plans: the plan ask
     for item, want in ((16051, 87000), (3357, 9000), (7976, 98800)):
         pick(g, itf, item)
-        assert "waiting for the listings" in box(g) or g.flushTimers() >= 0
         g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
         g.blizzSet(itf, {16051: 94100, 3357: 12000, 7976: 1870000}[item])   # Blizzard's UpdatePriceSelection
-        g.flushTimers()
+        g.Wuwei_Accept()
         assert itf.price == want, (item, itf.price, want)
-        assert "filled" in box(g), box(g)
+        assert " · set" in box(g), box(g)
 
 
 def test_live_ignores_the_previous_items_listings():
@@ -349,15 +367,13 @@ def test_snipe_vendor_floor():
     assert j.max == 128 and j.vendorUnits == 0 and j.avail == 3
 
 
-def test_post_fill_on_by_default():
-    # D-077: InitDB had stored the old default (false); one migration turns it on, then the player's choice sticks.
-    for seed, want in (("", True), ("WuweiDB = { postFill = false }", True),
-                       ("WuweiDB = { postFill = false, postFillSet = true }", False)):
-        rt, ns = p1.boot(extra=p2.EXTRA + pk.KEYS_EXTRA + CARRY_EXTRA + "\n" + seed)
-        g = rt.globals()
-        assert g.WuweiDB.postFill is want and g.WuweiDB.postFillSet, (seed, g.WuweiDB.postFill)
+def test_post_fill_settings_dropped():
+    # D-101: the auto-fill is gone; its saved settings are cleared and the old command only points at the key.
+    rt, ns = p1.boot(extra=p2.EXTRA + pk.KEYS_EXTRA + CARRY_EXTRA + "\nWuweiDB = { postFill = true, postFillSet = true }")
+    g = rt.globals()
+    assert g.WuweiDB.postFill is None and g.WuweiDB.postFillSet is None
     g.SlashCmdList["WUWEI"]("post fill on")
-    assert g.WuweiDB.postFill is True
+    assert g.WuweiDB.postFill is None
 
 
 def test_parse_money():

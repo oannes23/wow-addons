@@ -240,6 +240,11 @@ def test_late_names_upgrade_the_row_and_diag_counts_shapes():
     caps = list(g.WuweiDB.sellers.diag.caps.values())
     assert caps[0].rows == 2 and caps[0].empty == 1 and caps[0].str == 0 and caps[0].total == 3
     assert caps[1].str == 3 and caps[1].upgraded == 2 and caps[1].added == 0
+    item_search(rt, g, 13518, [irow(53, 1, 1200, 3, [], total=1)])   # saved without names, then a /reload
+    ns.Sellers.ResetSession()
+    ns.Sellers.Seed()
+    item_search(rt, g, 13518, [irow(53, 1, 1200, 3, [S5])])
+    assert stored(g)[0][-1].endswith(",1,1"), stored(g)[0]          # the stored row gained its name after the reload
     out = "\n".join(ns.Sellers.DebugLines().values())
     assert "names 0, empty 1" in out and "upgraded 2" in out
     no_names(out)

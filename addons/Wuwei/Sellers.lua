@@ -240,7 +240,7 @@ end
 
 -- Re-seeds the dedup window from the stored rows of the last DEDUP s.
 local function Seed()
-  seen, seenN = {}, 0
+  seen, seenN, rowOf = {}, 0, {}
   local s = Store()
   if not s then return end
   local now = Now()
@@ -248,7 +248,14 @@ local function Seed()
     local ts, auc, qty, unit = Fields(s.rows[i])
     if not ts or now - ts >= Sellers.DEDUP then break end
     local key = auc .. ":" .. qty .. ":" .. unit
-    if not seen[key] then seen[key] = ts seenN = seenN + 1 end
+    if not seen[key] then
+      seen[key] = ts seenN = seenN + 1
+      -- Stored rows can still gain names after a /reload (12-02: rows saved with empty owner lists).
+      local owners = s.rows[i]:match("([^,]*)$") or ""
+      local n = 0
+      for _ in owners:gmatch("[^;]+") do n = n + 1 end
+      rowOf[key] = { row = s.rows[i], n = n }
+    end
   end
 end
 

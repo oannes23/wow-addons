@@ -12,6 +12,8 @@ ns.Tooltip = Tooltip
 function Tooltip.Line(id)
   local carry = id and ns.Carry and ns.Carry.TooltipLine(id) -- the current carry plan wins (D-073)
   if carry then return carry end
+  local wanted = id and ns.Wanted and ns.Wanted.TooltipLine(id) -- the owner's wanted list next (D-103)
+  if wanted then return wanted end
   local Plan = ns.Plan
   local it = id and Plan.Item(id)
   if not it then return id and ns.Steals and ns.Steals.TooltipLine(id) or nil end

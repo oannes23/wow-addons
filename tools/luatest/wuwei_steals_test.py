@@ -512,7 +512,7 @@ def test_tooltip_precedence_house_and_slash():
     slash("toggle")
     g.AuctionHouseFrame.shown = False
     before = len(g.printed); slash("steals scan"); assert "Open the auction house first." in out(g, before)
-    before = len(g.printed); slash("bogus"); assert "steals [on|off|scan|sound]" in out(g, before)
+    before = len(g.printed); slash("bogus"); assert "steals [on|off|wanted|all|scan|sound]" in out(g, before)
     before = len(g.printed); slash("status"); assert "steals: on · 2 watched" in out(g, before)
     no_forbidden(g)
 

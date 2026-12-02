@@ -88,7 +88,18 @@ function Panel.StealRows(limit)
   local rows = {}
   local Plan, Steals = ns.Plan, ns.Steals
   for _, st in ipairs(Steals and Steals.Rows(limit or MAX_ROWS) or {}) do
-   if st.vendor then -- D-077: under the vendor price; the gain shown is per unit (the depth is in Blizzard's list)
+   if st.wanted then -- D-103: a wanted line or carry buy line under its limit; the gain column shows the share of it
+    local e = st.wanted
+    local depth = st.under and format(L["%d under"], st.under)
+      or (st.qty and (st.commodity and format(L["%d units"], st.qty) or format(L["%d listed"], st.qty))) or ""
+    rows[#rows + 1] = {
+      id = st.id, signal = Steals.WantedLabel(st), name = ItemName(st.id), steal = st,
+      rule = format(L["%s · ≤ %s (%s)"], Plan.Money(st.price), Plan.Money(e.buyMax), e.basis)
+        .. ((e.tag and e.src ~= "carry") and (" · " .. e.tag) or "") .. (e.left and format(L[" · ×%d left"], e.left) or "")
+        .. (depth ~= "" and (" · " .. depth) or ""),
+      gainText = floor(st.pct * 100 + 0.5) .. "%",
+    }
+   elseif st.vendor then -- D-077: under the vendor price; the gain shown is per unit (the depth is in Blizzard's list)
     rows[#rows + 1] = {
       id = st.id, signal = "VENDOR", name = ItemName(st.id), steal = st,
       rule = format(L["%s · vendor pays %s · +%s/u · %s listed"], Plan.Money(st.price), Plan.Money(st.vendor),
@@ -305,6 +316,13 @@ local function OnAction()
   end
 end
 
+-- D-103: the scan-mode toggle (steals mode only): All (the watchlist, wanted first) or Wanted (the wanted set only).
+local function OnScanMode()
+  local St = ns.Steals
+  if not St then return end
+  if St.SetMode(St.Mode() == "wanted" and "all" or "wanted") then Panel.Refresh() end
+end
+
 local function Build()
   local f = CreateFrame("Frame", "WuweiPanelFrame", UIParent) -- named for /fstack; not an API surface
   f:SetSize(WIDTH, TOP + 8 + MAX_ROWS * ROW_H)
@@ -335,6 +353,11 @@ local function Build()
   f.check:SetText(L["Check"])
   f.check:SetScript("OnClick", function() if ns.Steals then ns.Steals.Check() end end)
   f.check:Hide()
+  f.smode = CreateFrame("Button", nil, f, "UIPanelButtonTemplate") -- D-103: scan mode All / Wanted
+  f.smode:SetSize(96, 16)
+  f.smode:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -46)
+  f.smode:SetScript("OnClick", OnScanMode)
+  f.smode:Hide()
   f.steals = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- status line of the current mode
   f.steals:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -50)
   f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -348,6 +371,9 @@ end
 local function EmptyText(mode, house)
   if not house then return L["House unknown. Use /wuwei house <id>."] end
   if mode == "steals" then
+    if ns.Steals and ns.Steals.Mode() == "wanted" and not ns.Steals.On() then
+      return L["No active wanted lines for this house (/wuwei wanted lists them)."]
+    end
     if not (ns.Steals and ns.Steals.On()) then return L["No steals list for this house in the current plan."] end
     if ns.Steals.Active() then return L["Scanning... a steal shows here the moment a reply has one; Search stops the scan."] end
     return L["No steals found this visit."]
@@ -370,7 +396,10 @@ function Panel.Refresh()
   local status, action = "", nil
   if mode == "steals" then
     status = ns.Steals and ns.Steals.StatusText() or ""
-    if status ~= "" then action = ns.Steals.Active() and L["Stop scan"] or L["Scan steals"] end
+    local wantedMode = ns.Steals and ns.Steals.Mode() == "wanted"
+    if status ~= "" then
+      action = ns.Steals.Active() and L["Stop scan"] or (wantedMode and L["Scan wanted"] or L["Scan steals"])
+    end
   elseif mode == "markets" then
     status = ns.Markets and house and ns.Markets.StatusText(house, drill) or ""
     if drill then action = L["Back"] end
@@ -380,6 +409,12 @@ function Panel.Refresh()
     status = house and ns.Snipes.StatusText() or ""
   end
   f.steals:SetText(status)
+  if mode == "steals" and ns.Steals then
+    f.smode:SetText(ns.Steals.Mode() == "wanted" and L["Mode: Wanted"] or L["Mode: All"])
+    f.smode:Show()
+  else
+    f.smode:Hide()
+  end
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end
   local checks = mode == "steals" and ns.Steals and ns.Steals.CheckCount and ns.Steals.CheckCount() or 0
   if checks > 0 then f.check:SetText(format(L["Check %d"], checks)) f.check:Show() else f.check:Hide() end

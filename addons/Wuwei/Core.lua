@@ -195,6 +195,9 @@ local function Do(cmd, rest)
     Say(format(L["reposts: %s (%d offered at this house)"], ns.db.reposts == false and L["off"] or L["on"],
       ns.Repost.Count(ns.House.Detect())))
     if ns.Keys.Rebuild then ns.Keys.Rebuild() ns.Keys.Banner.Refresh() end
+  elseif cmd == "want" or cmd == "unwant" or cmd == "wanted" then -- D-103: the wanted list
+    ns.Wanted.Slash(cmd, rest)
+    if ns.Steals.ResetWanted then ns.Steals.ResetWanted() end
   elseif cmd == "stock" then -- D-102: the bank alt's inventory snapshot
     for _, line in ipairs(ns.Inventory.Slash(rest)) do Say(line) end
   elseif cmd == "partner" then -- D-086
@@ -211,7 +214,7 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | list | camp [ah|mail|bank|probe] | steals [on|off|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -265,6 +268,9 @@ local function OrreryOptions()
     { type = "header", label = L["Steals"] },
     { type = "toggle", label = L["Steals watchlist"], get = function() return ns.db.steals end,
       set = function(v) Do("steals", v and "on" or "off") end },
+    { type = "toggle", label = L["Scan the wanted list only"], get = function() return ns.db.stealsMode == "wanted" end,
+      set = function(v) Do("steals", v and "wanted" or "all") end,
+      tip = L["On: the scan checks only your wanted list and carry buy lines. Off: the whole watchlist, wanted lines first."] },
     { type = "toggle", label = L["Steal alert sound"], get = function() return ns.db.stealsSound ~= false end,
       set = function(v) Do("steals", "sound " .. (v and "on" or "off")) end },
     { type = "toggle", label = L["Depth checks after a scan"], get = function() return ns.db.stealsDepth ~= false end,

@@ -46,7 +46,10 @@ local S = { active = false, queue = {}, qi = 0, sent = 0 }
 Steals.state = S
 local found, notified, notifiedCheck, verdict = {}, {}, {}, {} -- verdict[id]: the player's own item search (D-051)
 local vfound, vnotified = {}, {} -- VENDOR rows (D-077), same lifetime
-Steals.found, Steals.vfound = found, vfound
+local wfound, wnotified, wnotifiedCheck = {}, {}, {} -- WANTED / CARRY rows (D-103), same lifetime
+Steals.found, Steals.vfound, Steals.wfound = found, vfound, wfound
+Steals.NEAR_PCT, Steals.NEAR_MAX = 10, 2 -- isolation for auto-priced wanted lines when the plan block has none (a010 Rule)
+Steals.WANTED_TTL = 2 -- s: the wanted set is recomputed at most this often (it walks the ledger once)
 
 local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 local function Money(c) return ns.Plan.Money(c) end
@@ -110,8 +113,29 @@ local function Resale(e, house)
 end
 function Steals.ResaleText(e) return Resale(e, Steals.ActiveHouse()) end
 
+-- D-103: the scan mode. "all" = the pipeline watchlist, with the wanted set at the front of the queue; "wanted" = only
+-- the wanted set (active wanted lines and carry buy lines for this house). WuweiDB.stealsMode, default "all".
+function Steals.Mode() return ns.db ~= nil and ns.db.stealsMode == "wanted" and "wanted" or "all" end
+local function Enabled() return ns.db ~= nil and ns.db.enabled and ns.db.steals ~= false end
+
+-- The pipeline watchlist is in use: All mode and a block for this house.
+function Steals.PlanOn() return Enabled() and Steals.Mode() == "all" and Steals.Data() ~= nil end
+
+local wcache -- { house, at, set }
+-- id -> wanted entry (ns.Wanted.Set) for the active house, cached for WANTED_TTL s.
+function Steals.WantedSet()
+  if not (Enabled() and ns.Wanted) then return {} end
+  local h, now = Steals.ActiveHouse(), GetTime()
+  if wcache and wcache.house == h and now - wcache.at < Steals.WANTED_TTL then return wcache.set end
+  local ok, set = pcall(ns.Wanted.Set, h)
+  if not ok or type(set) ~= "table" then set = {} end
+  wcache = { house = h, at = now, set = set }
+  return set
+end
+function Steals.ResetWanted() wcache = nil end
+
 function Steals.On()
-  return ns.db ~= nil and ns.db.enabled and ns.db.steals ~= false and Steals.Data() ~= nil
+  return Enabled() and (Steals.PlanOn() or next(Steals.WantedSet()) ~= nil) or false
 end
 
 local function Valid(e) return type(e) == "table" and type(e.buyMax) == "number" and type(e.fair) == "number" end
@@ -173,12 +197,14 @@ end
 Steals.ConfText = ConfText
 
 function Steals.Entry(id)
+  if Steals.Mode() == "wanted" then return nil end -- D-103: the watchlist isn't used in Wanted mode
   local s = Steals.Data()
   local e = s and s.items[id]
   return Valid(e) and e or nil
 end
 
 function Steals.Count()
+  if Steals.Mode() == "wanted" then return 0 end
   local s, n = Steals.Data(), 0
   if s then for _, e in pairs(s.items) do if Valid(e) then n = n + 1 end end end
   return n
@@ -301,19 +327,113 @@ function Steals.ObserveVendor(id, price, key, qty)
   return false
 end
 
+----------------------------------------------------------------------------------------------------
+-- WANTED rows (D-103): a wanted line or carry buy line listed at or under its buy limit. Commodities: the browse row's
+-- minPrice is the unit price (Blizzard hands it to the commodity buy frame as the unit price,
+-- Shared/Blizzard_AuctionHouseFrame.lua:688 -> CommoditiesBuyFrame SetPrice(unitPrice, totalPrice)); a unit under the
+-- limit is the deal, and the units under it are counted from the commodity results once loaded (no extra query).
+-- Single-listing items with an automatic limit keep the D-051 isolation check; an owner-set limit is the owner's call.
+----------------------------------------------------------------------------------------------------
+-- true / false from the client's item key info (cached once the AH has shown the item), else the export's hint, else nil.
+function Steals.IsCommodity(id, e)
+  local AH = C_AuctionHouse
+  if AH and AH.GetItemKeyInfo and AH.MakeItemKey then
+    local ok, info = pcall(AH.GetItemKeyInfo, AH.MakeItemKey(id))
+    if ok and type(info) == "table" and info.isCommodity ~= nil then return info.isCommodity and true or false end
+  end
+  if e and e.commodity ~= nil then return e.commodity and true or false end
+  return nil
+end
+
+-- Units at or under `limit` in the loaded commodity results, or nil when none are loaded.
+function Steals.CommodityUnder(id, limit)
+  local AH = C_AuctionHouse
+  if not (AH.GetNumCommoditySearchResults and AH.GetCommoditySearchResultInfo) then return nil end
+  local ok, n = pcall(AH.GetNumCommoditySearchResults, id)
+  if not (ok and type(n) == "number" and n > 0) then return nil end
+  local under, lowest = 0, nil
+  for i = 1, n do
+    local okr, r = pcall(AH.GetCommoditySearchResultInfo, id, i)
+    if okr and type(r) == "table" and type(r.unitPrice) == "number" and type(r.quantity) == "number" then
+      if r.unitPrice <= limit then under = under + r.quantity end
+      if not lowest or r.unitPrice < lowest then lowest = r.unitPrice end
+    end
+  end
+  return under, lowest
+end
+
+local function Auto(e) return e.src == "wanted" and e.basis ~= "set" end
+
+local function WantedLabel(f) return f.check and "CHECK" or (f.src == "carry" and "CARRY" or "WANTED") end
+Steals.WantedLabel = WantedLabel
+
+local function NotifyWanted(f)
+  local e = f.wanted
+  if f.check then
+    Say(format(L["%s at %s (%d listed): may be a falling floor; Search to check depth"], ItemLink(f.id), Money(f.price),
+      f.qty or 0) .. " · " .. format(L["wanted ≤ %s (%s)"], Money(e.buyMax), e.basis))
+    return
+  end
+  local depth = f.under and format(L[" · %d under"], f.under)
+    or (f.qty and (f.commodity and format(L[" · %d units listed"], f.qty) or format(L[" · %d listed"], f.qty))) or ""
+  Say(format(L["%s %s listed at %s · ≤ %s (%s)"], WantedLabel(f), ItemLink(f.id), Money(f.price), Money(e.buyMax), e.basis)
+    .. ((e.tag and e.src ~= "carry") and (" · " .. e.tag) or "") .. (e.left and format(L[" · ×%d left"], e.left) or "")
+    .. depth .. L[" · Search in the Wuwei panel"])
+end
+
+-- One wanted item seen at `price` (lowest minPrice in this reply; `qty` = that row's totalQuantity). Returns true for a
+-- new or cheaper confirmed row (sound-worthy).
+function Steals.ObserveWanted(id, price, key, qty, e)
+  if not e then return false end
+  if type(price) ~= "number" or price <= 0 then wfound[id] = nil return false end
+  if S.job and S.job.seen then S.job.seen[id] = true end
+  if price > e.buyMax then wfound[id] = nil return false end
+  local commodity = Steals.IsCommodity(id, e)
+  local _, nearMax = Near(Steals.Data())
+  nearMax = nearMax or Steals.NEAR_MAX
+  local check = Auto(e) and commodity == false and type(qty) == "number" and qty > nearMax
+  local v = verdict[id]
+  if v and v.price ~= price then verdict[id], v = nil, nil end
+  if v then
+    if v.floor then wfound[id] = nil return false end
+    check = false
+  end
+  local prev = wfound[id]
+  local f = { id = id, wanted = e, src = e.src, price = price, key = key, buyMax = e.buyMax, pct = price / e.buyMax,
+    qty = qty, at = GetTime(), check = check or nil, commodity = commodity }
+  if prev and prev.price == price then f.under, f.searched, f.second = prev.under, prev.searched, prev.second end
+  if commodity then f.under = Steals.CommodityUnder(id, e.buyMax) or f.under end
+  wfound[id] = f
+  if wnotified[id] == nil or price < wnotified[id] or (wnotifiedCheck[id] and not check) then
+    wnotified[id], wnotifiedCheck[id] = price, check
+    if not v then NotifyWanted(f) end
+    return not check
+  end
+  return false
+end
+
 function Steals.Harvest(results)
   if not (Steals.On() and type(results) == "table") then return 0 end
-  local s = Steals.Data()
+  local s = Steals.PlanOn() and Steals.Data() or nil
+  local W = Steals.WantedSet()
   local best, empty = {}, {}
-  local vbest = {}
+  local vbest, wbest, wempty = {}, {}, {}
   for _, r in ipairs(results) do
     local key = r.itemKey
     local id = key and key.itemID
     local p, q = r.minPrice, r.totalQuantity
-    if id and type(p) == "number" and p > 0 and (type(q) ~= "number" or q > 0) and Steals.VendorPrice(id) then
+    local listed = type(p) == "number" and p > 0 and (type(q) ~= "number" or q > 0)
+    if id and W[id] then
+      if listed then
+        if not wbest[id] or p < wbest[id].minPrice then wbest[id] = r end
+      else
+        wempty[id] = true
+      end
+    end
+    if s and id and listed and Steals.VendorPrice(id) then
       if not vbest[id] or p < vbest[id].minPrice then vbest[id] = r end
     end
-    if id and s.items[id] then
+    if s and id and s.items[id] and not W[id] then
       -- SearchForItemKeys (and favorites browse) answer every requested key, including keys with nothing listed:
       -- totalQuantity 0, minPrice 0. Blizzard's list dims those rows ("noneAvailable"). They are not listings (D-041).
       local p, q = r.minPrice, r.totalQuantity
@@ -332,18 +452,32 @@ function Steals.Harvest(results)
   for id, r in pairs(best) do
     if Steals.Observe(id, r.minPrice, r.itemKey, r.totalQuantity) then new = new + 1 end
   end
+  for id in pairs(wempty) do if not wbest[id] then wfound[id] = nil end end
+  for id, r in pairs(wbest) do
+    if Steals.ObserveWanted(id, r.minPrice, r.itemKey, r.totalQuantity, W[id]) then new = new + 1 end
+  end
   if new > 0 then PlayAlert() end
   return new
 end
 
--- Rows for the panel, at most `limit`: VENDOR rows first (certain profit, biggest unit margin first), then STEALs
--- deepest discount first, then CHECKs. An item that is both shows once, as VENDOR.
+-- Rows for the panel, at most `limit`: WANTED/CARRY rows first (the owner's own list, D-103; lowest share of the
+-- limit first), then VENDOR rows (certain profit, biggest unit margin first), then STEALs deepest discount first, then
+-- CHECKs. An item shows once: as WANTED, else as VENDOR.
+local function Group(f)
+  if f.check then return 4 end
+  if f.wanted then return 1 end
+  if f.vendor then return 2 end
+  return 3
+end
 function Steals.Rows(limit)
   local out = {}
   if not Steals.On() then return out end
-  for _, f in pairs(vfound) do out[#out + 1] = f end
-  for id, f in pairs(found) do if not vfound[id] then out[#out + 1] = f end end
+  for _, f in pairs(wfound) do out[#out + 1] = f end
+  for id, f in pairs(vfound) do if not wfound[id] then out[#out + 1] = f end end
+  for id, f in pairs(found) do if not vfound[id] and not wfound[id] then out[#out + 1] = f end end
   sort(out, function(a, b)
+    local ga, gb = Group(a), Group(b)
+    if ga ~= gb then return ga < gb end
     if (a.vendor ~= nil) ~= (b.vendor ~= nil) then return a.vendor ~= nil end
     if a.vendor then
       if a.margin ~= b.margin then return a.margin > b.margin end
@@ -360,14 +494,15 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Jobs
 ----------------------------------------------------------------------------------------------------
-local function ClassJobs(ids, items, jobs)
+local function ClassJobs(ids, items, jobs, wanted)
   local groups, order = {}, {}
   for _, id in ipairs(ids) do
     local e = items[id]
     if type(e.classID) == "number" then
       local k = e.classID .. ":" .. tostring(e.subclassID)
       if not groups[k] then
-        groups[k] = { kind = "class", key = "class:" .. k, classID = e.classID, subclassID = e.subclassID, ids = {} }
+        groups[k] = { kind = "class", key = (wanted and "wclass:" or "class:") .. k, classID = e.classID,
+          subclassID = e.subclassID, ids = {}, wanted = wanted }
         order[#order + 1] = k
       end
       local g = groups[k].ids
@@ -392,13 +527,59 @@ end
 
 -- Stable job list for the current data. keysOK == false (this session) swaps keys chunks for class groups and gear
 -- name searches (D-034).
+-- D-103: class and subclass of a wanted item from the client's own item data (no dim row needed): GetItemInfoInstant
+-- returns ..., classID (6), subClassID (7) for any item the client knows.
+local function Meta(id)
+  local I = C_Item
+  if I and I.GetItemInfoInstant then
+    local ok, _, _, _, _, _, cls, sub = pcall(I.GetItemInfoInstant, id)
+    if ok and type(cls) == "number" then return { classID = cls, subclassID = sub } end
+  end
+  return {}
+end
+
+-- The wanted set's jobs, always first in the queue (D-103): keys chunks of their own, or (fallback) class groups and
+-- gear name searches. Marked wanted = true so the rotation never moves them behind the watchlist.
+local function WantedJobs(jobs, ids)
+  local meta = {}
+  for _, id in ipairs(ids) do meta[id] = Meta(id) end
+  if Steals.keysOK ~= false then
+    local cur, keys = {}, {}
+    local function flush()
+      if #cur > 0 then jobs[#jobs + 1] = { kind = "keys", key = "wkeys:" .. cur[1], ids = cur, keys = keys, wanted = true } end
+      cur, keys = {}, {}
+    end
+    for _, id in ipairs(ids) do
+      local ks = KeysFor(id, meta[id])
+      if #keys + #ks > Steals.CHUNK then flush() end
+      cur[#cur + 1] = id
+      for _, k in ipairs(ks) do keys[#keys + 1] = k end
+    end
+    flush()
+    return
+  end
+  local plain = {}
+  for _, id in ipairs(ids) do
+    if GEAR[meta[id].classID] then
+      jobs[#jobs + 1] = { kind = "name", key = "wname:" .. id, ids = { id }, classID = meta[id].classID,
+        subclassID = meta[id].subclassID, wanted = true }
+    else
+      plain[#plain + 1] = id
+    end
+  end
+  ClassJobs(plain, meta, jobs, true)
+end
+
 function Steals.BuildJobs()
-  local s = Steals.Data()
+  local s = Steals.PlanOn() and Steals.Data() or nil
+  local W = Steals.WantedSet()
   local jobs = {}
+  local wids = ns.Wanted and ns.Wanted.Order(W) or {}
+  if #wids > 0 then WantedJobs(jobs, wids) end
   if not s then return jobs end
   local plain, gear = {}, {}
   for id, e in pairs(s.items) do
-    if type(id) == "number" and Valid(e) then
+    if type(id) == "number" and Valid(e) and not W[id] then
       if GEAR[e.classID] then gear[#gear + 1] = id else plain[#plain + 1] = id end
     end
   end
@@ -480,7 +661,7 @@ function Steals.Stop(reason)
   -- Rotation (D-036): the next scan starts at the first job this one did not finish.
   local nextJob
   for i = math.max(S.qi, 1), #S.queue do
-    if not S.queue[i].done then nextJob = S.queue[i] break end
+    if not S.queue[i].done and not S.queue[i].wanted then nextJob = S.queue[i] break end -- wanted jobs lead anyway
   end
   if S.kind ~= "check" then -- a Check run has no jobs: it must not reset a partial scan's resume point (D-067)
     Steals.cursor = (reason ~= "done" and nextJob) and nextJob.key or nil
@@ -489,6 +670,7 @@ function Steals.Stop(reason)
   if ticker then ticker:SetScript("OnUpdate", nil) end
   local n = 0
   for _ in pairs(found) do n = n + 1 end
+  for id in pairs(wfound) do if not found[id] then n = n + 1 end end
   S.foundCount = n
   if reason == "done" or reason == "budget" or reason == "view" then
     local tail = ""
@@ -533,7 +715,7 @@ local function FinishJob(job)
   if not job or job.done then return end
   job.done = true
   if job.answered and job.full and not job.failed then
-    for _, id in ipairs(job.ids) do if not job.seen[id] then found[id] = nil end end
+    for _, id in ipairs(job.ids) do if not job.seen[id] then found[id], wfound[id] = nil, nil end end
   end
 end
 
@@ -588,7 +770,7 @@ local function DepthTick(now)
   repeat
     S.di = S.di + 1
     job = S.depth[S.di]
-    f = job and found[job.id]
+    f = job and (wfound[job.id] or found[job.id])
   until not job or (f and f.check and type(f.key) == "table")
   S.job = job
   if not job then return Steals.Restore(now) end
@@ -730,8 +912,13 @@ end
 -- Returns the steals block, or nil after saying why.
 local function Preflight()
   if not (ns.db and ns.db.enabled) then Say(L["Wuwei is toggled off (/wuwei toggle)."]) return nil end
-  local s = Steals.Data()
-  if not s then
+  local s = Steals.Mode() == "all" and Steals.Data() or nil
+  local wanted = next(Steals.WantedSet()) ~= nil
+  if not s and Steals.Mode() == "wanted" and not wanted and ns.db.steals ~= false then
+    Say(format(L["No active wanted lines for house %s (/wuwei wanted lists them)."], tostring(Steals.ActiveHouse())))
+    return nil
+  end
+  if not s and not wanted then
     local p = ns.Plan.Get()
     if p and type(p.stealsByHouse) == "table" then
       Say(format(L["No steals list for house %s."], tostring(Steals.ActiveHouse())))
@@ -749,12 +936,12 @@ local function Preflight()
     return nil
   end
   local house = ns.House.Detect()
-  if s.house and house ~= s.house then
+  if s and s.house and house ~= s.house and not wanted then
     Say(format(L["The steals list is for house %s; you are at %s. Use /wuwei house %s if detection is wrong."],
       tostring(s.house), tostring(house), tostring(s.house)))
     return nil
   end
-  return s
+  return s or true
 end
 
 local function Begin(kind, queue)
@@ -770,12 +957,14 @@ end
 -- Start a scan (the panel button and `/wuwei steals scan`). Click-started only (D-035).
 function Steals.Scan()
   if not Preflight() then return false end
-  local jobs = Steals.BuildJobs()
-  if #jobs == 0 then Say(L["No steals list in the current plan."]) return false end
-  -- Rotate so this scan starts where the last partial one stopped.
+  Steals.ResetWanted() -- a fresh wanted set for the click (a buy may have filled a line)
+  local all = Steals.BuildJobs()
+  if #all == 0 then Say(L["No steals list in the current plan."]) return false end
+  -- The wanted jobs first, always (D-103); the watchlist rotates so it starts where the last partial scan stopped.
+  local q, jobs = {}, {}
+  for _, j in ipairs(all) do if j.wanted then q[#q + 1] = j else jobs[#jobs + 1] = j end end
   local start = 1
   for i, j in ipairs(jobs) do if j.key == Steals.cursor then start = i end end
-  local q = {}
   for i = start, #jobs do q[#q + 1] = jobs[i] end
   for i = 1, start - 1 do q[#q + 1] = jobs[i] end
   Begin("scan", q)
@@ -822,35 +1011,58 @@ function Steals.Stopped()
   return r == "player" or r == "search" or r == "cancel"
 end
 
+local function WantedCount()
+  local n = 0
+  for _ in pairs(Steals.WantedSet()) do n = n + 1 end
+  return n
+end
+Steals.WantedCount = WantedCount
+
 function Steals.StatusText()
   if not Steals.On() then return "" end
+  if (Steals.Mode() == "wanted" or not Steals.PlanOn()) and not S.active then -- D-103: only the wanted set to scan
+    local n = 0
+    for _ in pairs(wfound) do n = n + 1 end
+    if S.endedAt then
+      return format(L["Wanted: %d found · %d looked for · scanned %s ago · queries: %d%s"], n, WantedCount(), Ago(S.endedAt),
+        S.sent, (S.result == "budget" or S.result == "view") and L[" · partial"] or (Steals.Stopped() and L[" · stopped"] or ""))
+    end
+    return format(L["Wanted: %d looked for here · Scan wanted to check"], WantedCount())
+  end
   if S.active and S.phase then
     return format(L["Steals: checking depth %d/%d..."], math.min(math.max(S.di, 1), #S.depth), #S.depth)
   end
   if S.active then return format(L["Steals: scanning %d/%d..."], math.max(S.qi, 1), #S.queue) end
-  local n = 0
+  local n, nw = 0, WantedCount()
   for _ in pairs(found) do n = n + 1 end
+  for id in pairs(wfound) do if not found[id] then n = n + 1 end end
   if S.endedAt then
     return format(L["Steals: %d found · scanned %s ago · queries: %d%s"], n, Ago(S.endedAt), S.sent,
       (S.result == "budget" or S.result == "view") and L[" · partial"] or (Steals.Stopped() and L[" · stopped"] or ""))
   end
   if n > 0 then return format(L["Steals: %d found in browsed results · %d watched"], n, Steals.Count()) end
   return format(L["Steals: %d watched · Scan steals to check"], Steals.Count())
+    .. (nw > 0 and format(L[" · %d wanted first"], nw) or "")
 end
 
 function Steals.StatusLine()
   local s = Steals.Data()
-  if not s then
+  local nw = WantedCount()
+  local wanted = (Steals.Mode() == "wanted" or nw > 0) and format(L[" · scan: %s (%d wanted here)"], Steals.Mode(), nw) or ""
+  if not s or Steals.Mode() == "wanted" then
+    if Steals.Mode() == "wanted" then
+      return format(L["steals: %s"], ns.db.steals == false and "off" or "on") .. wanted
+    end
     local p = ns.Plan.Get()
     if p and type(p.stealsByHouse) == "table" then
-      return format(L["steals: no list for house %s"], tostring(Steals.ActiveHouse()))
+      return format(L["steals: no list for house %s"], tostring(Steals.ActiveHouse())) .. wanted
     end
-    return L["steals: no list in the current plan"]
+    return L["steals: no list in the current plan"] .. wanted
   end
   local age = ns.Plan.ParseTime(s.generated)
   return format(L["steals: %s · %d watched (house %s, %s old) · sound %s · depth checks %s"], ns.db.steals == false and "off" or "on",
     Steals.Count(), tostring(s.house or Steals.ActiveHouse()), age and ns.Plan.AgeText(math.max(0, GetServerTime() - age)) or "?",
-    ns.db.stealsSound == false and "off" or "on", ns.db.stealsDepth == false and "off" or "on")
+    ns.db.stealsSound == false and "off" or "on", ns.db.stealsDepth == false and "off" or "on") .. wanted
 end
 
 -- Tooltip line for an item that is only in the steals list (D-039; the plan line wins elsewhere).
@@ -875,6 +1087,14 @@ end
 ----------------------------------------------------------------------------------------------------
 -- /wuwei steals [on|off|scan|check|stop|sound [on|off]|depth [on|off]]
 ----------------------------------------------------------------------------------------------------
+-- D-103: "wanted" or "all"; refused while a scan runs (its queue was built for the other mode).
+function Steals.SetMode(mode)
+  if S.active then Say(L["Stop the scan first (its queue is for the other mode)."]) return false end
+  ns.db.stealsMode = mode == "wanted" and "wanted" or nil
+  Steals.ResetWanted()
+  return true
+end
+
 function Steals.Slash(arg)
   local sub, rest = (arg or ""):lower():match("^(%S*)%s*(%S*)")
   if sub == "on" then
@@ -895,12 +1115,14 @@ function Steals.Slash(arg)
     if rest == "on" then ns.db.stealsSound = true
     elseif rest == "off" then ns.db.stealsSound = false
     else ns.db.stealsSound = ns.db.stealsSound == false end
+  elseif sub == "wanted" or sub == "all" then -- D-103: the scan mode
+    Steals.SetMode(sub)
   elseif sub == "depth" then -- automatic depth checks after a scan (D-065), default on
     if rest == "on" then ns.db.stealsDepth = true
     elseif rest == "off" then ns.db.stealsDepth = false
     else ns.db.stealsDepth = ns.db.stealsDepth == false end
   elseif sub ~= "" then
-    Say(L["usage: /wuwei steals [on | off | scan | check | stop | sound [on|off] | depth [on|off]]"])
+    Say(L["usage: /wuwei steals [on | off | wanted | all | scan | check | stop | sound [on|off] | depth [on|off]]"])
     return
   end
   Say(Steals.StatusLine())
@@ -948,9 +1170,70 @@ end
 
 -- auto: the scan's own depth check (D-065): a falling floor is counted, not announced; a confirmed steal also sounds.
 -- Returns "floor" | "steal" | "over" when it judged the item, else nil.
+-- Units with a buyout at or under `limit` in the loaded item results (a wanted line's "N under").
+local function ItemUnder(itemKey, limit)
+  local AH, under = C_AuctionHouse, 0
+  local ok, n = pcall(AH.GetNumItemSearchResults, itemKey)
+  for i = 1, (ok and type(n) == "number") and n or 0 do
+    local okr, r = pcall(AH.GetItemSearchResultInfo, itemKey, i)
+    local b = okr and type(r) == "table" and r.buyoutAmount
+    if type(b) == "number" and b > 0 and b <= limit then
+      under = under + (type(r.quantity) == "number" and r.quantity > 0 and r.quantity or 1)
+    end
+  end
+  return under
+end
+
+-- D-103: an item search of a wanted item (the scan's depth check or the player's own Search). An auto-priced line keeps
+-- the D-051 isolation rule; an owner-priced line only learns how many units sit under its limit.
+local function JudgeWanted(itemKey, id, e, quiet)
+  local AH = C_AuctionHouse
+  local pct, nearMax = Near(Steals.Data())
+  pct, nearMax = pct or Steals.NEAR_PCT, nearMax or Steals.NEAR_MAX
+  local lowest, count, second = Lowest(itemKey, pct)
+  if not lowest then return end
+  local tail = ""
+  if AH.HasFullItemSearchResults then
+    local ok, full = pcall(AH.HasFullItemSearchResults, itemKey)
+    if ok and full == false then tail = L[" (partial results)"] end
+  end
+  local v = verdict[id]
+  if lowest > e.buyMax then
+    verdict[id], wfound[id] = nil, nil
+    return "over"
+  end
+  if Auto(e) and count > nearMax then
+    if not quiet and not (v and v.floor and v.price == lowest and v.count == count) then
+      Say(format(L["%s: %d listed within %d%% of %s: falling floor, not a deal at the auto price"], ItemLink(id), count, pct,
+        Money(lowest)) .. tail)
+    end
+    verdict[id], wfound[id] = { floor = true, price = lowest, count = count }, nil
+    return "floor"
+  end
+  local f = wfound[id]
+  if not (f and f.price == lowest) then
+    f = { id = id, wanted = e, src = e.src, price = lowest, key = itemKey, buyMax = e.buyMax, pct = lowest / e.buyMax,
+      qty = count, at = GetTime(), commodity = false }
+    wfound[id] = f
+  end
+  f.check, f.searched, f.second, f.under = nil, true, second, ItemUnder(itemKey, e.buyMax)
+  if not (v and not v.floor and v.price == lowest and v.count == count) then
+    Say(format(L["%s: %s confirmed, %d under %s · lowest %s"], ItemLink(id), WantedLabel(f), f.under, Money(e.buyMax),
+      Money(lowest)) .. tail)
+    if quiet then PlayAlert() end
+  end
+  verdict[id] = { price = lowest, count = count }
+  wnotified[id], wnotifiedCheck[id] = math.min(wnotified[id] or lowest, lowest), false
+  return "steal"
+end
+
 function Steals.OnItemSearch(itemKey, auto)
   if not Steals.On() or type(itemKey) ~= "table" then return end
   local id = itemKey.itemID
+  local we = id and Steals.WantedSet()[id]
+  if we and C_AuctionHouse.GetNumItemSearchResults and C_AuctionHouse.GetItemSearchResultInfo then
+    return JudgeWanted(itemKey, id, we, auto)
+  end
   local e = id and Steals.Entry(id)
   local s = Steals.Data()
   local pct, nearMax = Near(s)
@@ -1038,6 +1321,23 @@ local function Clear()
   for k in pairs(verdict) do verdict[k] = nil end
   for k in pairs(vfound) do vfound[k] = nil end
   for k in pairs(vnotified) do vnotified[k] = nil end
+  for k in pairs(wfound) do wfound[k] = nil end
+  for k in pairs(wnotified) do wnotified[k] = nil end
+  for k in pairs(wnotifiedCheck) do wnotifiedCheck[k] = nil end
+  wcache = nil
+end
+
+-- D-103: commodity results loaded for an item (the player's Search, Blizzard's buy frame): a wanted item's units under
+-- its limit are counted, and a cheapest unit under the limit is a WANTED row even if no browse reply showed it.
+function Steals.OnCommodityResults(itemID)
+  if not (Steals.On() and type(itemID) == "number") then return end
+  local e = Steals.WantedSet()[itemID]
+  if not e then return end
+  local under, lowest = Steals.CommodityUnder(itemID, e.buyMax)
+  if not lowest then return end
+  if lowest > e.buyMax then wfound[itemID] = nil return end
+  if Steals.ObserveWanted(itemID, lowest, C_AuctionHouse.MakeItemKey(itemID), nil, e) then PlayAlert() end
+  if wfound[itemID] then wfound[itemID].under, wfound[itemID].commodity = under, true end
 end
 
 local H = {}
@@ -1062,6 +1362,7 @@ function H.AUCTION_HOUSE_BROWSE_RESULTS_ADDED(added)
   Answered(false)
 end
 function H.ITEM_SEARCH_RESULTS_UPDATED(itemKey) Steals.OnDepthReply(itemKey) end
+function H.COMMODITY_SEARCH_RESULTS_UPDATED(itemID) Steals.OnCommodityResults(itemID) end
 function H.AUCTION_HOUSE_BROWSE_FAILURE() Answered(true) end
 function H.AUCTION_HOUSE_NEW_RESULTS_RECEIVED(itemKey)
   if itemKey == nil then Answered(false) end -- nil payload = a browse query (doc comment)

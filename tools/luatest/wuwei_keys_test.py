@@ -481,7 +481,7 @@ def test_orrery_menu_runs_the_slash_paths():
     assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Wuwei"
     labels = [o.label for o in regs[0].spec.options.values()]
     for want in ("Enabled", "Post helper", "Shuttle plays", "Price block on tooltips", "House", "Steals watchlist",
-                 "Steal alert sound", "Depth checks after a scan", "Scan steals", "Check open rows", "Stop the scan",
+                 "Steal alert sound", "Scan the wanted list only", "Depth checks after a scan", "Scan steals", "Check open rows", "Stop the scan",
                  "Vendor flip alerts", "Print remembered vendor flips", "Print the status", "Print the ledger summary",
                  "Print the key bindings", "Bind the default keys"):
         assert want in labels, want
@@ -496,6 +496,8 @@ def test_orrery_menu_runs_the_slash_paths():
         ("House", "117", "house 117", ""), ("House", "auto", "house auto", "WuweiDB.house = 117"),
         ("Steals watchlist", False, "steals off", ""), ("Steals watchlist", True, "steals on", "WuweiDB.steals = false"),
         ("Steal alert sound", False, "steals sound off", ""), ("Steal alert sound", True, "steals sound on", "WuweiDB.stealsSound = false"),
+        ("Scan the wanted list only", True, "steals wanted", ""),
+        ("Scan the wanted list only", False, "steals all", "WuweiDB.stealsMode = 'wanted'"),
         ("Depth checks after a scan", False, "steals depth off", ""), ("Depth checks after a scan", True, "steals depth on", "WuweiDB.stealsDepth = false"),
         ("Scan steals", None, "steals scan", ""), ("Check open rows", None, "steals check", ""),
         ("Stop the scan", None, "steals stop", ""),

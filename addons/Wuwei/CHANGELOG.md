@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0 (unreleased)
+- **Wanted list** (SPEC D-103). The goods you keep an eye out for (Darkmoon Faire inputs, holiday goods, cheap raid components, smuggling options) come from the pipeline's `wanted.csv`, each with a tag, a house (or both), a buy limit (yours, or an automatic one from recent floors and sales), an optional quantity and an optional date window. When one is listed at or under its limit, the Steals tab shows a yellow WANTED row with the price, the limit and where it came from, the tag, how many you still want and how many sit under the limit, with the same ping and Search hand-off as steals. Carry lines with a buy limit are looked for too (CARRY rows). Wuwei never buys.
+- **Wanted scan mode** (SPEC D-103). The Steals tab has a `Mode: All / Wanted` button (also `/wuwei steals wanted|all` and the Orrery menu). Wanted checks only your wanted list and carry buy lines, in one click; All scans the whole watchlist as before, with the wanted list always first so the search budget never cuts it.
+- `/wuwei want <item> [price|auto] [qty] [tag]`, `/wuwei unwant <item>` and `/wuwei wanted` edit and list the wanted list in game. Edits are saved in Wuwei's own data and merged into the pipeline's list at the next import, like carry edits.
+
 ## 0.22.0
 - **Merchant sales are recorded** (SPEC D-098). Selling to a merchant adds a `vendor` row to the ledger (item, quantity, what the merchant paid), and buying it back adds a `buyback` row, read from the merchant's buyback list. The character's trading house goes with it, so the pipeline can tell vendor exits from AH sales and smuggles. Wuwei's own P&L counts merchant money as revenue and cash; `/wuwei ledger` shows the merchant share.
 - **Fix: identical stacks sold to a full buyback list are recorded** (SPEC D-099). Once the merchant's buyback list holds 12 stacks, selling another stack identical to the one it pushes out changed nothing Wuwei could see, so those sales went unrecorded (100 of 347 fish in one visit). Wuwei now also watches your money while a merchant is open and books an unexplained rise that matches the newest stack's price as that sale.

@@ -362,6 +362,35 @@ def test_sweep_waits_for_reply_or_timeout():
     assert stored(g)[0][-1].split(",")[2] == "search"
 
 
+def test_sweep_waits_for_key_info_and_resends_dropped_searches():
+    """0.24.0 fix (first in-game sweep, 12-02: 102 of 144 unanswered): an item without cached AH key info waits
+    KEYINFO_WAIT s for it (then is skipped as 'no key info'); a search the client drops is sent again, RETRIES times."""
+    rt, ns, g = boot()
+    sweep_list(rt, ns, [60101, 60102, 60103])
+    rt.execute("""
+      KI_POLLS = 0
+      local orig = C_AuctionHouse.GetItemKeyInfo
+      C_AuctionHouse.GetItemKeyInfo = function(key)
+        if key.itemID == 60101 then KI_POLLS = KI_POLLS + 1; if KI_POLLS < 3 then return nil end end
+        if key.itemID == 60102 then return nil end
+        return orig(key)
+      end""")
+    g.sqReply = "never"
+    ns.Sellers.StartSweep()
+    drive(g, ns, until=lambda: len(g.sq) >= 1)
+    assert [int(q.id) for q in g.sq.values()] == [60101]        # sent once its key info arrived
+    g.fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")              # dropped: the same item goes out again
+    drive(g, ns, until=lambda: len(g.sq) >= 2)
+    assert [int(q.id) for q in g.sq.values()] == [60101, 60101]
+    assert ns.Sellers.sweep.drops == 1
+    drive(g, ns)
+    ids = [int(q.id) for q in g.sq.values()]
+    assert 60102 not in ids and ids[-1] == 60103, ids              # no key info: skipped without a send
+    miss = g.WuweiDB.sellers.diag.miss
+    assert miss[60102] == "no key info" and miss[60101] == "no answer" and miss[60103] == "no answer"
+    assert g.WuweiDB.sellers.lastSweep.nokey == 1 and g.WuweiDB.sellers.lastSweep.drops == 1
+
+
 def test_sweep_stops_on_close_and_resumes():
     rt, ns, g = boot()
     ids = list(range(70001, 70011))

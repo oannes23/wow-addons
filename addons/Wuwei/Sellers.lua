@@ -45,6 +45,9 @@ Sellers.SEEN_MAX = 20000 -- dedup keys before expired ones are swept out
 Sellers.HOUSES = { [114] = true, [117] = true }
 -- Sweep pacing
 Sellers.GAP = 0.8        -- s between sends
+Sellers.KEYINFO_WAIT = 4 -- s to wait for an item's AH key info before skipping it (0.24.0 fix)
+Sellers.RETRIES = 2      -- resends of a search the client dropped from its throttled queue (as Panel, D-057)
+Sellers.DROP_WINDOW = 3  -- s after a send in which a drop is ours
 Sellers.TIMEOUT = 5      -- s without a reply: skip the item
 Sellers.RESERVE = 30     -- shared throttle tokens left for the player (as Steals.RESERVE, D-036)
 Sellers.SETTLE = 1.5     -- s after a browse reply before an item search (D-066)
@@ -447,11 +450,19 @@ local function Key(id)
   return AH.MakeItemKey(id)
 end
 
+-- Why the sweep's item got no rows (0.24.0 fix, first in-game sweep 12-02: 102 of 144 unanswered).
+local function Miss(id, why)
+  local d = Diag()
+  if not d then return end
+  if type(d.miss) ~= "table" then d.miss = {} end
+  d.miss[id] = why
+end
+
 local function SaveProgress()
   local s = Store(true)
   if s then
     s.lastSweep = { ts = Now(), house = SW.house, done = SW.done, total = #SW.list, sent = SW.sent, timeouts = SW.timeouts,
-      errors = SW.errors, lastError = SW.lastError, paused = SW.paused }
+      errors = SW.errors, lastError = SW.lastError, paused = SW.paused, drops = SW.drops, nokey = SW.nokey }
   end
 end
 
@@ -464,7 +475,7 @@ end
 
 -- The item in flight is answered (or timed out): on to the next.
 local function Advance()
-  SW.inflight = nil
+  SW.inflight, SW.tries, SW.keyWait = nil, nil, nil
   SW.done = SW.i
   SW.i = SW.i + 1
   SaveProgress()
@@ -530,6 +541,7 @@ function Sellers.Tick()
   if SW.inflight then
     if now - SW.inflight.at < Sellers.TIMEOUT then return end
     SW.timeouts = (SW.timeouts or 0) + 1
+    Miss(SW.inflight.id, SW.inflight.commodity and "no answer (commodity)" or "no answer")
     Advance()
   end
   if SW.i > #SW.list then return Finish() end
@@ -548,10 +560,25 @@ function Sellers.Tick()
     end
   end
   if why then return end
-  if not ns.Throttle.Take() then SW.paused = "search budget" return end
   local id = SW.list[SW.i]
-  SW.inflight, SW.lastSend, SW.sent = { id = id, at = now }, now, (SW.sent or 0) + 1 -- before the call: replies may be synchronous
-  local ok, err = pcall(C_AuctionHouse.SendSearchQuery, Key(id), Sorts(), true)
+  local key = Key(id)
+  -- The client answers a search only for an item whose AH key info it has (Wuwei's Search and the steals depth check
+  -- send only then too): ask for it and wait up to KEYINFO_WAIT s, polling twice a second.
+  local okk, info = pcall(C_AuctionHouse.GetItemKeyInfo, key)
+  if not (okk and type(info) == "table") then
+    if not SW.keyWait or SW.keyWait.id ~= id then SW.keyWait = { id = id, at = now, poll = now } return end
+    if now - SW.keyWait.at >= Sellers.KEYINFO_WAIT then
+      SW.keyWait, SW.nokey = nil, (SW.nokey or 0) + 1
+      Miss(id, "no key info")
+      Advance()
+    end
+    return
+  end
+  SW.keyWait = nil
+  if not ns.Throttle.Take() then SW.paused = "search budget" return end
+  SW.inflight, SW.lastSend, SW.sent = { id = id, at = now, commodity = info.isCommodity and true or nil, tries = SW.tries or 0 },
+    now, (SW.sent or 0) + 1 -- before the call: replies may be synchronous
+  local ok, err = pcall(C_AuctionHouse.SendSearchQuery, key, Sorts(), true)
   if not ok then
     SW.errors, SW.lastError = (SW.errors or 0) + 1, tostring(err)
     if SW.inflight and SW.inflight.id == id then Advance() end
@@ -598,6 +625,8 @@ function Sellers.StartSweep()
   resume = nil
   SW.active, SW.list, SW.sig, SW.house, SW.i, SW.done = true, list, sig, house, start, start - 1
   SW.sent, SW.rows, SW.timeouts, SW.errors, SW.inflight, SW.lastSend, SW.paused = 0, 0, 0, 0, nil, nil, nil
+  SW.drops, SW.nokey, SW.tries, SW.keyWait = 0, 0, nil, nil
+  do local d = Diag() if d and start == 1 then d.miss = {} end end
   SW.result, SW.startedAt, SW.lastError, SW.toldPage = nil, GetTime(), nil, nil
   SaveProgress()
   if start > 1 then
@@ -679,8 +708,9 @@ function Sellers.DebugLines()
       c.listSecret or 0, c.listOther or 0, c.added or 0, c.upgraded or 0)
   end
   if #caps == 0 then out[#out + 1] = "sellers debug: no captures yet (search an item)" end
-  out[#out + 1] = format("sellers debug: sweep active %s, %d/%d, waiting %s, sent %d, no answer %d, errors %d%s",
-    tostring(SW.active), SW.done or 0, #SW.list, tostring(SW.paused), SW.sent or 0, SW.timeouts or 0, SW.errors or 0,
+  out[#out + 1] = format("sellers debug: sweep active %s, %d/%d, waiting %s, sent %d, no answer %d, dropped %d, no key info %d, errors %d%s",
+    tostring(SW.active), SW.done or 0, #SW.list, tostring(SW.paused), SW.sent or 0, SW.timeouts or 0, SW.drops or 0,
+    SW.nokey or 0, SW.errors or 0,
     SW.lastError and (", last error " .. SW.lastError) or "")
   local AH = C_AuctionHouse
   local ready = AH and AH.IsThrottledMessageSystemReady and select(2, pcall(AH.IsThrottledMessageSystemReady))
@@ -736,6 +766,18 @@ H.COMMODITY_SEARCH_RESULTS_ADDED = H.COMMODITY_SEARCH_RESULTS_UPDATED
 function H.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED() lastBrowseAt = GetTime() end
 H.AUCTION_HOUSE_BROWSE_RESULTS_ADDED = H.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED
 function H.AUCTION_HOUSE_CLOSED() Sellers.StopSweep("closed") end
+-- The client dropped a queued message: if it was the sweep's search just sent, send it again (RETRIES), else skip.
+function H.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
+  local f = SW.inflight
+  if not (SW.active and f and GetTime() - f.at <= Sellers.DROP_WINDOW) then return end
+  SW.drops = (SW.drops or 0) + 1
+  if (f.tries or 0) >= Sellers.RETRIES then
+    Miss(f.id, "dropped")
+    Advance()
+    return
+  end
+  SW.inflight, SW.tries = nil, (f.tries or 0) + 1 -- the same item goes out again on a later tick
+end
 function H.AUCTION_HOUSE_SHOW() Sellers.Hook(_G.AuctionHouseFrame) end
 
 -- The player's own searches (a browse, a browse-row click, Blizzard's buy-frame refresh, the panel's Search) hold

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.23.0 (unreleased)
+## 0.23.0
 - **Wanted list** (SPEC D-103). The goods you keep an eye out for (Darkmoon Faire inputs, holiday goods, cheap raid components, smuggling options) come from the pipeline's `wanted.csv`, each with a tag, a house (or both), a buy limit (yours, or an automatic one from recent floors and sales), an optional quantity and an optional date window. When one is listed at or under its limit, the Steals tab shows a yellow WANTED row with the price, the limit and where it came from, the tag, how many you still want and how many sit under the limit, with the same ping and Search hand-off as steals. Carry lines with a buy limit are looked for too (CARRY rows). Wuwei never buys.
 - **Wanted scan mode** (SPEC D-103). The Steals tab has a `Mode: All / Wanted` button (also `/wuwei steals wanted|all` and the Orrery menu). Wanted checks only your wanted list and carry buy lines, in one click; All scans the whole watchlist as before, with the wanted list always first so the search budget never cuts it.
 - `/wuwei want <item> [price|auto] [qty] [tag]`, `/wuwei unwant <item>` and `/wuwei wanted` edit and list the wanted list in game. Edits are saved in Wuwei's own data and merged into the pipeline's list at the next import, like carry edits.

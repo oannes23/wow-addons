@@ -226,6 +226,25 @@ def test_dedup_window_and_reload_seed():
     assert stored(g)[0][-1].startswith("%d," % (SERVER + 3600))
 
 
+def test_late_names_upgrade_the_row_and_diag_counts_shapes():
+    """In game 12-02 every row had an empty owner list while the AH showed names: names that arrive on a later read
+    rewrite the stored row in place; the diagnostic records owner-list shapes (counts only)."""
+    rt, ns, g = boot()
+    item_search(rt, g, 13518, [irow(51, 1, 1000, 3, [""], total=1), irow(52, 1, 1100, 3, [], total=2)])
+    rows, names = stored(g)
+    assert len(rows) == 2 and rows[0].endswith(",1,") and rows[1].endswith(",2,") and names == [], (rows, names)
+    item_search(rt, g, 13518, [irow(51, 1, 1000, 3, [S5]), irow(52, 1, 1100, 3, [S6, S7])])
+    rows, names = stored(g)
+    assert len(rows) == 2 and rows[0].endswith(",1,1") and rows[1].endswith(",2,2;3"), rows
+    assert names == [S5, S6, S7]
+    caps = list(g.WuweiDB.sellers.diag.caps.values())
+    assert caps[0].rows == 2 and caps[0].empty == 1 and caps[0].str == 0 and caps[0].total == 3
+    assert caps[1].str == 3 and caps[1].upgraded == 2 and caps[1].added == 0
+    out = "\n".join(ns.Sellers.DebugLines().values())
+    assert "names 0, empty 1" in out and "upgraded 2" in out
+    no_names(out)
+
+
 def test_keep_cap_drops_oldest():
     rt, ns, g = boot()
     ns.Sellers.KEEP = 5
@@ -458,9 +477,9 @@ def test_slash_prints_counts_never_names():
     assert "last sweep at house 114: 2/2 items, 0m ago" in o, o
     no_names(o)
     g.SlashCmdList.WUWEI("sellers bogus")
-    assert "usage: /wuwei sellers [sweep | stop]" in printed(g, before)
+    assert "usage: /wuwei sellers [sweep | stop | debug]" in printed(g, before)
     g.SlashCmdList.WUWEI("help")
-    assert "sellers [sweep|stop]" in printed(g, before)
+    assert "sellers [sweep|stop|debug]" in printed(g, before)
     no_names(printed(g))
 
 
@@ -517,7 +536,7 @@ def test_source_writes_and_sends():
     assert "WuweiDB" not in code
     assert not re.search(r"\bns\.db\.\w+\s*=", code)
     # Writes into the store go to its own fields
-    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
+    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep", "diag"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
     # One SendSearchQuery call site, inside Sellers.Tick; event handlers (after `local H = {}`) never send
     calls = [n for n, l in enumerate(lines, 1) if re.search(r"SendSearchQuery\s*[,(]", l.split("--", 1)[0])]
     tick = next(i for i, l in enumerate(lines, 1) if l.startswith("function Sellers.Tick"))

@@ -131,6 +131,46 @@ local function Intern(s, name)
 end
 
 local seen, seenN = {}, 0 -- dedup: "auctionID:qty:unit" -> ts
+local rowOf = {}          -- 0.24.0 fix: dedup key -> { row = packed row, n = names in it } for this session's rows
+
+-- Diagnostics, kept in the SavedVariables (types and counts only, never a name): the last DIAG_MAX capture passes and
+-- the sweep's wait reasons. In game, 12-02, every stored row had an empty owner list while the AH showed names.
+Sellers.DIAG_MAX = 40
+local function Diag()
+  local s = Store(true)
+  if not s then return nil end
+  if type(s.diag) ~= "table" then s.diag = { caps = {}, blocked = {} } end
+  if type(s.diag.caps) ~= "table" then s.diag.caps = {} end
+  if type(s.diag.blocked) ~= "table" then s.diag.blocked = {} end
+  return s.diag
+end
+Sellers.Diag = Diag
+
+-- Owner list shape of one result row, added into acc: owner entries by kind (string, empty string, secret, other).
+local function Shape(list, acc)
+  acc.rows = acc.rows + 1
+  if Secret(list) then acc.listSecret = acc.listSecret + 1 return end
+  if type(list) ~= "table" then acc.listOther = acc.listOther + 1 return end
+  for _, o in ipairs(list) do
+    if Secret(o) then acc.sec = acc.sec + 1
+    elseif type(o) == "string" then
+      if o == "" then acc.empty = acc.empty + 1 elseif o == "player" then acc.player = acc.player + 1 else acc.str = acc.str + 1 end
+    else acc.other = acc.other + 1 end
+  end
+end
+
+local function NewShape(kind, id, pass)
+  return { k = kind, id = id, pass = pass, rows = 0, str = 0, empty = 0, player = 0, sec = 0, other = 0, listSecret = 0,
+    listOther = 0, total = 0, added = 0, upgraded = 0 }
+end
+
+local function SaveShape(acc)
+  local d = Diag()
+  if not d then return end
+  acc.ts = Now()
+  d.caps[#d.caps + 1] = acc
+  while #d.caps > Sellers.DIAG_MAX do table.remove(d.caps, 1) end
+end
 
 local function Seen(key, ts)
   local t = seen[key]
@@ -249,16 +289,38 @@ local function Record(ctx, kind, id, r, qty, unit, band)
   if not (auc and total and qty and unit) then return false end
   qty, unit, auc, total = floor(qty), floor(unit), floor(auc), floor(total)
   local key = auc .. ":" .. qty .. ":" .. unit
-  if Seen(key, ctx.ts) then return false end
   local kept, removed = Owners(r.owners, ctx.own)
+  if Seen(key, ctx.ts) then
+    -- A later read of the same auction with more names (names can arrive after the first results event): rewrite the
+    -- stored row in place, keeping its time and source.
+    local prev = rowOf[key]
+    if prev and #kept > prev.n then
+      local rows = ctx.s.rows
+      for i = #rows, math.max(1, #rows - 3000), -1 do
+        if rows[i] == prev.row then
+          local idx = {}
+          for k, n in ipairs(kept) do idx[k] = Intern(ctx.s, n) end
+          local head = prev.row:match("^(.*,)[^,]*$")
+          rows[i] = head .. concat(idx, ";")
+          rowOf[key] = { row = rows[i], n = #kept }
+          ctx.upgraded = (ctx.upgraded or 0) + 1
+          break
+        end
+      end
+    end
+    return false
+  end
   local ours = Bool(r.containsOwnerItem) or Bool(r.containsAccountItem) or (Num(r.numOwnerItems) or 0) > 0 or removed > 0
   if #kept == 0 and ours and total <= removed then return false end
   local idx = {}
   for k, n in ipairs(kept) do idx[k] = Intern(ctx.s, n) end
   local src = (SW.active and SW.inflight and SW.inflight.id == id) and "sweep" or "search"
   local s = ctx.s
-  s.rows[#s.rows + 1] = concat({ Int(ctx.ts), ctx.house, src, kind, Int(id), Int(qty), Int(unit), band, Int(auc), Int(total),
+  local row = concat({ Int(ctx.ts), ctx.house, src, kind, Int(id), Int(qty), Int(unit), band, Int(auc), Int(total),
     concat(idx, ";") }, ",")
+  s.rows[#s.rows + 1] = row
+  rowOf[key] = { row = row, n = #kept }
+  if #kept + removed < total then ctx.incomplete = true end
   Mark(key, ctx.ts)
   if src == "sweep" then SW.rows = (SW.rows or 0) + 1 end
   return true
@@ -273,7 +335,7 @@ local function Context()
 end
 
 -- Item search results for itemKey. Returns rows added.
-function Sellers.CaptureItems(itemKey)
+function Sellers.CaptureItems(itemKey, pass)
   local AH = C_AuctionHouse
   if type(itemKey) ~= "table" or not (AH and AH.GetNumItemSearchResults and AH.GetItemSearchResultInfo) then return 0 end
   local id = Num(itemKey.itemID)
@@ -283,9 +345,12 @@ function Sellers.CaptureItems(itemKey)
   local ok, n = Call(AH.GetNumItemSearchResults, itemKey)
   n = ok and Num(n) or 0
   local added = 0
+  local acc = NewShape("i", id, pass or 1)
   for i = 1, n do
     local okr, r = Call(AH.GetItemSearchResultInfo, itemKey, i)
     if okr and type(r) == "table" and not Secret(r) then
+      Shape(r.owners, acc)
+      acc.total = acc.total + (Num(r.totalNumberOfOwners) or 0)
       local qty, buy = Num(r.quantity), r.buyoutAmount
       local unit
       if buy == nil then unit = 0 -- bid only
@@ -295,11 +360,13 @@ function Sellers.CaptureItems(itemKey)
     end
   end
   if added > 0 then Cap(ctx.s.rows) end
-  return added
+  acc.added, acc.upgraded = added, ctx.upgraded or 0
+  if n > 0 then SaveShape(acc) end
+  return added, ctx.incomplete
 end
 
 -- Commodity search results for itemID. Returns rows added.
-function Sellers.CaptureCommodities(itemID)
+function Sellers.CaptureCommodities(itemID, pass)
   local AH = C_AuctionHouse
   if not (AH and AH.GetNumCommoditySearchResults and AH.GetCommoditySearchResultInfo) then return 0 end
   local id = Num(itemID)
@@ -309,15 +376,20 @@ function Sellers.CaptureCommodities(itemID)
   local ok, n = Call(AH.GetNumCommoditySearchResults, id)
   n = ok and Num(n) or 0
   local added = 0
+  local acc = NewShape("c", id, pass or 1)
   for i = 1, n do
     local okr, r = Call(AH.GetCommoditySearchResultInfo, id, i)
     if okr and type(r) == "table" and not Secret(r) then
+      Shape(r.owners, acc)
+      acc.total = acc.total + (Num(r.totalNumberOfOwners) or 0)
       local qty, unit = Num(r.quantity), Num(r.unitPrice)
       if qty and qty > 0 and unit and Record(ctx, "c", id, r, qty, unit, "") then added = added + 1 end
     end
   end
   if added > 0 then Cap(ctx.s.rows) end
-  return added
+  acc.added, acc.upgraded = added, ctx.upgraded or 0
+  if n > 0 then SaveShape(acc) end
+  return added, ctx.incomplete
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -370,7 +442,10 @@ end
 
 local function SaveProgress()
   local s = Store(true)
-  if s then s.lastSweep = { ts = Now(), house = SW.house, done = SW.done, total = #SW.list } end
+  if s then
+    s.lastSweep = { ts = Now(), house = SW.house, done = SW.done, total = #SW.list, sent = SW.sent, timeouts = SW.timeouts,
+      errors = SW.errors, lastError = SW.lastError, paused = SW.paused }
+  end
 end
 
 function Sellers.Active() return SW.active end
@@ -454,7 +529,17 @@ function Sellers.Tick()
   local why = Blocked(now)
   local was = SW.paused
   SW.paused = why ~= "gap" and why or nil
-  if was ~= SW.paused then Refresh() end
+  if was ~= SW.paused then
+    Refresh()
+    if SW.paused then
+      local d = Diag()
+      if d then d.blocked[SW.paused] = (d.blocked[SW.paused] or 0) + 1 end
+      if SW.paused == "item page open" and not SW.toldPage then
+        SW.toldPage = true
+        Say(L["Seller sweep is waiting for the Browse list: go back to Browse (or search anything) and it continues."])
+      end
+    end
+  end
   if why then return end
   if not ns.Throttle.Take() then SW.paused = "search budget" return end
   local id = SW.list[SW.i]
@@ -506,7 +591,7 @@ function Sellers.StartSweep()
   resume = nil
   SW.active, SW.list, SW.sig, SW.house, SW.i, SW.done = true, list, sig, house, start, start - 1
   SW.sent, SW.rows, SW.timeouts, SW.errors, SW.inflight, SW.lastSend, SW.paused = 0, 0, 0, 0, nil, nil, nil
-  SW.result, SW.startedAt, SW.lastError = nil, GetTime(), nil
+  SW.result, SW.startedAt, SW.lastError, SW.toldPage = nil, GetTime(), nil, nil
   SaveProgress()
   if start > 1 then
     Say(format(L["Seller sweep resumed at %d/%d (house %d)."], start - 1, #list, house))
@@ -573,6 +658,31 @@ function Sellers.Lines()
   return out
 end
 
+-- /wuwei sellers debug: the owner-list shapes of the last captures and the sweep's state (counts only).
+function Sellers.DebugLines()
+  local out = {}
+  local d = Diag()
+  local caps = d and d.caps or {}
+  local first = math.max(1, #caps - 7)
+  for i = first, #caps do
+    local c = caps[i]
+    out[#out + 1] = format("sellers debug: %s %s pass %s: %d rows, sellers reported %d; names %d, empty %d, player %d, "
+      .. "secret %d, other %d; list secret %d other %d; added %d upgraded %d", tostring(c.k), tostring(c.id),
+      tostring(c.pass), c.rows or 0, c.total or 0, c.str or 0, c.empty or 0, c.player or 0, c.sec or 0, c.other or 0,
+      c.listSecret or 0, c.listOther or 0, c.added or 0, c.upgraded or 0)
+  end
+  if #caps == 0 then out[#out + 1] = "sellers debug: no captures yet (search an item)" end
+  out[#out + 1] = format("sellers debug: sweep active %s, %d/%d, waiting %s, sent %d, no answer %d, errors %d%s",
+    tostring(SW.active), SW.done or 0, #SW.list, tostring(SW.paused), SW.sent or 0, SW.timeouts or 0, SW.errors or 0,
+    SW.lastError and (", last error " .. SW.lastError) or "")
+  local AH = C_AuctionHouse
+  local ready = AH and AH.IsThrottledMessageSystemReady and select(2, pcall(AH.IsThrottledMessageSystemReady))
+  out[#out + 1] = format("sellers debug: browse list %s, message queue ready %s, search budget free %d (reserve %d)",
+    tostring(OnBrowseList()), tostring(ready), ns.Throttle.Free(), Sellers.RESERVE)
+  if Sellers.lastError then out[#out + 1] = "sellers debug: last event error " .. Sellers.lastError end
+  return out
+end
+
 function Sellers.Slash(rest)
   local sub = (rest or ""):lower():match("^(%S*)")
   if sub == "sweep" then
@@ -581,8 +691,10 @@ function Sellers.Slash(rest)
   elseif sub == "stop" then
     if not Sellers.StopSweep("stop") then return { L["sellers: no sweep running"] } end
     return {}
+  elseif sub == "debug" then
+    return Sellers.DebugLines()
   elseif sub ~= "" then
-    return { L["usage: /wuwei sellers [sweep | stop]"] }
+    return { L["usage: /wuwei sellers [sweep | stop | debug]"] }
   end
   return Sellers.Lines()
 end
@@ -591,13 +703,26 @@ end
 -- Events (never send from here)
 ----------------------------------------------------------------------------------------------------
 local H = {}
+-- Re-reads of a result whose rows had fewer names than sellers: names may arrive after the first event.
+Sellers.REREAD = { 1, 3, 8 } -- s after the event
+local function Reread(fn, arg)
+  if not (C_Timer and C_Timer.After) then return end
+  for k, d in ipairs(Sellers.REREAD) do
+    C_Timer.After(d, function()
+      if ns.db then pcall(fn, arg, k + 1) end
+    end)
+  end
+end
+
 function H.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
-  Sellers.CaptureItems(itemKey)
+  local _, incomplete = Sellers.CaptureItems(itemKey)
+  if incomplete then Reread(Sellers.CaptureItems, itemKey) end
   Answered(type(itemKey) == "table" and itemKey.itemID or nil)
 end
 H.ITEM_SEARCH_RESULTS_ADDED = H.ITEM_SEARCH_RESULTS_UPDATED
 function H.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
-  Sellers.CaptureCommodities(itemID)
+  local _, incomplete = Sellers.CaptureCommodities(itemID)
+  if incomplete then Reread(Sellers.CaptureCommodities, itemID) end
   Answered(itemID)
 end
 H.COMMODITY_SEARCH_RESULTS_ADDED = H.COMMODITY_SEARCH_RESULTS_UPDATED
@@ -635,7 +760,7 @@ end
 
 -- Test seams
 function Sellers.ResetSession()
-  seen, seenN, resume, yieldUntil, lastBrowseAt = {}, 0, nil, -huge, -huge
+  seen, seenN, resume, yieldUntil, lastBrowseAt, rowOf = {}, 0, nil, -huge, -huge, {}
   SW.active, SW.list, SW.i, SW.done, SW.result, SW.inflight, SW.paused = false, {}, 1, 0, nil, nil, nil
   SetTicker(false)
 end

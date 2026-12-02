@@ -493,7 +493,8 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
       v = 1,
       names = { "Name Surname", ... },  -- array; rows refer to names by index (interned once)
       rows = { "<ts>,<house>,<src>,<kind>,<itemID>,<qty>,<unit>,<band>,<auctionID>,<total>,<owners>", ... },
-      lastSweep = { ts = , house = , done = , total = },  -- optional
+      lastSweep = { ts = , house = , done = , total = , sent = , timeouts = , errors = , lastError = , paused = },  -- optional
+      diag = { caps = { { k, id, pass, rows, total, str, empty, player, sec, other, listSecret, listOther, added, upgraded, ts }, ... }, blocked = { [reason] = count } },  -- 0.24.0 fix: counts only
     }
     ```
     - `ts` = `GetServerTime()`; `house` 114 | 117; `src` = `"sweep"` when the row's item is the one the sweep has in flight, else `"search"` (a sweep reply that arrives after its timeout is a `"search"`); `kind` = `"c"` commodity | `"i"` item; `qty` = the row's quantity; `unit` = copper per unit (commodity `unitPrice`; item `floor(buyoutAmount / quantity)`, 0 for a bid-only row).
@@ -523,6 +524,11 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
     - Identical commodity rows can't be told apart, so commodity seller data stays at the item level.
     - A seller's alts read as separate sellers.
     - A rename breaks continuity.
+  - **In-game fix (2026-12-02, first test):**
+    - **Symptom 1:** every stored row had an empty owner list (`total` 1–7) while Blizzard's AH showed seller names. The hypotheses are that names arrive after the first results event, or that they are secret values to an addon.
+      - Fix: a row whose names are fewer than `totalNumberOfOwners` is re-read `Sellers.REREAD` (1, 3, 8) s later, and a read with more names rewrites the stored row in place.
+      - Diagnostic: every capture pass saves its owner-list shape (names / empty / "player" / secret / other counts, never a name) in `WuweiDB.sellers.diag`, shown by `/wuwei sellers debug`.
+    - **Symptom 2:** the sweep stayed at 0/144. The likeliest cause is that it waits for the Browse list (D-069) while Blizzard's AH shows an item page, and said so only in the status line. It now says so once in chat, and the wait reasons are counted in `diag.blocked`.
 
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).

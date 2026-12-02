@@ -35,6 +35,8 @@ local function Subjects()
   }
 end
 
+Mail.Subjects = function() return Subjects() end -- D-104: MailLog tells AH mail from a player's letter
+
 -- House from the sender name [TODO-INGAME exact names]: Blackwater mail says so; everything else is the faction
 -- house (D-032: Horde 114 only).
 function Mail.HouseFromSender(sender)

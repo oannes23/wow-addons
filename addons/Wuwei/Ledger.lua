@@ -80,6 +80,23 @@ function Ledger.Add(kind, itemID, qty, unit, src, extra)
   return e
 end
 
+-- D-104: a money row with no item ("mail" sent, "mail_in" taken). house = where this character trades (D-098), else
+-- the detected house; book as any row (D-081). qty 0, no itemID: the cost pools never see it.
+function Ledger.AddMoney(kind, extra)
+  local db = ns.db
+  if not (db and db.ledger) then return nil end
+  local house = Ledger.CharHouse() or (ns.House.Detect())
+  local e = { ts = GetServerTime(), kind = kind, qty = 0, house = house }
+  for k, v in pairs(extra or {}) do e[k] = v end
+  e.book = Ledger.BookFor(e)
+  local l = db.ledger
+  l[#l + 1] = e
+  Ledger.added = (Ledger.added or 0) + 1
+  while #l > Ledger.MAX_ENTRIES do tremove(l, 1) end
+  cache = nil
+  return e
+end
+
 ----------------------------------------------------------------------------------------------------
 -- Cost basis and P&L: one chronological replay over the kept entries. AVERAGE-cost method (not FIFO):
 -- every buy adds qty and total cost to the item's pool; every sold entry removes qty at the pool's current
@@ -92,6 +109,21 @@ local function AddMail(m, e)
     m.gross, m.cut, m.net = m.gross + (e.gross or 0), m.cut + (e.cut or 0), m.net + (e.net or 0)
   elseif e.outcome == "expired" or e.outcome == "canceled" then
     m[e.outcome] = m[e.outcome] + 1
+  end
+end
+
+-- D-104: postage and gold moved by mail, by the other end's role. bank<->bank moves net to zero across the bank book.
+local function NewPost() return { letters = 0, postage = 0, inOther = 0, outOther = 0, bankSent = 0, bankGot = 0 } end
+local function AddPost(t, e)
+  local m = type(e.money) == "number" and e.money or 0
+  local bank = type(e.toRole or e.fromRole) == "string" and (e.toRole or e.fromRole):sub(1, 4) == "bank"
+  if e.kind == "mail" then
+    t.letters, t.postage = t.letters + 1, t.postage + (type(e.postage) == "number" and e.postage or 0)
+    if bank then t.bankSent = t.bankSent + m else t.outOther = t.outOther + m end
+  elseif bank then
+    t.bankGot = t.bankGot + m
+  else
+    t.inOther = t.inOther + m
   end
 end
 
@@ -135,10 +167,11 @@ local function Replay()
   local r = { spent = 0, grossRevenue = 0, netRevenue = 0, cogs = 0, realized = 0, unbasedSoldQty = 0, depPaid = 0, depLost = 0,
     vendorRevenue = 0,
     counts = { buy = 0, post = 0, sold = 0, cancel = 0, expired = 0, invoice = 0, vendor = 0, buyback = 0 }, items = pools,
+    post = NewPost(),
     mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } }
   local epoch = Ledger.Epoch()
   local ep = epoch and { spent = 0, netRevenue = 0, cogs = 0, buys = 0, sold = 0, posts = 0, vendor = 0,
-    depPaid = 0, depLost = 0, depRefund = 0, depUnknown = 0,
+    depPaid = 0, depLost = 0, depRefund = 0, depUnknown = 0, post = NewPost(),
     mail = { sold = 0, soldQty = 0, gross = 0, cut = 0, net = 0, expired = 0, canceled = 0 } } or nil
   local depOf = {} -- D-085: auctionID -> { deposit, inEpoch } from the post
   for _, e in ipairs(Ledger.Entries()) do
@@ -160,7 +193,10 @@ local function Replay()
           if d[2] and ep then ep.depLost = ep.depLost + d[1] end
         end
       end
-      if e.kind == "invoice" then
+      if e.kind == "mail" or e.kind == "mail_in" then -- D-104: cash moves and postage, never P&L
+        AddPost(r.post, e)
+        if inEpoch then AddPost(ep.post, e) end
+      elseif e.kind == "invoice" then
         AddMail(r.mail, e)
         if inEpoch then
           AddMail(ep.mail, e)
@@ -185,6 +221,11 @@ local function Replay()
     -- deposits paid go out; a sale's mail refunds its deposit. A refund for a post with no recorded deposit (made
     -- before D-085) would count money that never left, so refunds are capped at what was recorded as paid.
     ep.cash = epoch.capital - ep.spent + ep.proceeds + ep.vendor - ep.depPaid + min(ep.depRefund, ep.depPaid)
+    -- D-104: cash after mail, kept apart (ep.cash is unchanged): postage out, gold from or to anyone but a bank alt;
+    -- gold sent to a bank alt and not yet taken there is in transit, still ours.
+    local pt = ep.post
+    ep.transit = math.max(0, pt.bankSent - pt.bankGot)
+    ep.cashMail = ep.cash - pt.postage + pt.inOther - pt.outOther
     r.epoch = ep
   end
   r.realized = r.netRevenue - r.cogs - r.depLost -- a deposit lost to an expiry or cancel is a cost (D-085)
@@ -227,7 +268,24 @@ function Ledger.Summary()
       r.mail.sold, r.mail.soldQty, Money(r.mail.gross), Money(r.mail.cut), Money(r.mail.net), r.mail.expired,
       r.mail.canceled),
     Ledger.EpochLine(r),
+    Ledger.PostLine(r),
   }
+end
+
+-- D-104: the mail line (since the epoch when one is set, else since the ledger began).
+function Ledger.PostLine(r)
+  local Money = ns.Plan.Money
+  r = r or Replay()
+  local ep = r.epoch
+  local t = ep and ep.post or r.post
+  local line = string.format("mail%s: postage %s (%d letters) | gold in %s, out %s (not bank alts) | between bank alts"
+    .. " sent %s, taken %s", ep and " since epoch" or "", Money(t.postage), t.letters, Money(t.inOther),
+    Money(t.outOther), Money(t.bankSent), Money(t.bankGot))
+  if ep then
+    line = line .. string.format(" | in transit ~%s | cash after mail ~%s (cash above leaves mail out)",
+      Money(ep.transit), (ep.cashMail < 0 and "-" or "") .. Money(math.abs(ep.cashMail)))
+  end
+  return line
 end
 
 -- D-084: the since-epoch block, or a hint when no epoch is set.

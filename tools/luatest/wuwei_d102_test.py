@@ -229,7 +229,7 @@ def test_stock_lines():
     lines = [p1.strip_colors(x) for x in ns.Inventory.Slash("").values()]
     assert lines[0] == "stock bags: 2 items, 25 units (0m ago)", lines
     assert lines[1] == "stock bank: not seen yet (open the bank)" and lines[2] == "stock mail: not seen yet (open a mailbox)"
-    assert lines[3] == "stock house: Horde (114)", lines
+    assert lines[3] == "stock gold: not read yet" and lines[4] == "stock house: Horde (114)", lines  # D-104
     lines = list(ns.Inventory.Slash("|cff|Hitem:4338::|h[Mageweave Cloth]|h|r").values())
     assert lines[0] == "Mageweave Cloth:" and lines[1] == "stock bags: 20 (0m ago)", lines
     rt2, ns2, g2 = boot(bank=False)

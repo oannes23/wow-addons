@@ -6,7 +6,8 @@
 --   chars = { [UnitGUID] = { v, role = "bank", house, ts, why,
 --                            bags = { ts, items = { [itemID] = qty } },
 --                            bank = { ts, items },              -- last bank visit (only changes at the bank)
---                            mail = { ts, items, partial } } },  -- last mailbox visit (attachments, COD mail skipped)
+--                            mail = { ts, items, partial },    -- last mailbox visit (attachments, COD mail skipped)
+--                            money = { c, ts } } },            -- D-104: gold on hand (GetMoney), copper
 --   account = { ts, items } }                                     -- the account (warband) bank, if viewable
 -- Keyed by GUID like WuweiDB.roles; the pipeline re-keys by role and house and never writes the GUID out.
 --
@@ -15,7 +16,7 @@
 -- character). Each part carries its own scan time: the bank can only change at the bank, but mail arrives while the
 -- character is away, so the mail part's age is the one that matters.
 --
--- Reads only: C_Container, C_Bank tab lists, the inbox getters. Writes only WuweiDB.inventory. No item is moved.
+-- Reads only: C_Container, C_Bank tab lists, the inbox getters, GetMoney. Writes only WuweiDB.inventory. No item is moved.
 local _, ns = ...
 local L = ns.L
 
@@ -135,6 +136,14 @@ function Inventory.ReadMail()
   return items, total > shown
 end
 
+-- D-104: gold on hand in copper, or nil (unreadable or secret).
+function Inventory.ReadMoney()
+  if type(GetMoney) ~= "function" then return nil end
+  local ok, c = pcall(GetMoney)
+  c = ok and Num(c) or nil
+  return c and c >= 0 and c or nil
+end
+
 local function Store()
   local db = ns.db
   if type(db.inventory) ~= "table" then db.inventory = {} end
@@ -166,6 +175,8 @@ function Inventory.Scan(why)
   s.house = (ns.Ledger and ns.Ledger.CharHouse and ns.Ledger.CharHouse()) or s.house -- D-098: where it trades
   local bags = Inventory.ReadBags()
   if bags then s.bags = { ts = now, items = bags } end
+  local c = Inventory.ReadMoney()
+  if c then s.money = { c = c, ts = now } end
   if at.bank then
     local b = Inventory.ReadBank("character")
     if b then s.bank = { ts = now, items = b } end
@@ -234,6 +245,11 @@ function Inventory.Lines(id)
       out[#out + 1] = format(L["stock %s: %s"], L[k], L[UNSEEN[k]])
     end
   end
+  if not id then
+    local m = type(s.money) == "table" and Num(s.money.c)
+    out[#out + 1] = m and format(L["stock gold: %s (%s ago)"], ns.Plan.Money(m), Age(s.money.ts))
+      or L["stock gold: not read yet"]
+  end
   out[#out + 1] = s.house and format(L["stock house: %s (%s)"], ns.Plan.HouseName(s.house), tostring(s.house))
     or L["stock house: not known yet (buy or post here once)"]
   return out
@@ -254,6 +270,7 @@ local H = {}
 function H.PLAYER_ENTERING_WORLD() Inventory.Scan("login") end
 function H.PLAYER_LOGOUT() Inventory.Scan("logout") end
 function H.BAG_UPDATE_DELAYED() Inventory.Schedule() end
+function H.PLAYER_MONEY() Inventory.Schedule() end -- D-104: gold, debounced like the bags
 function H.BANKFRAME_OPENED() Open("bank") end
 function H.BANKFRAME_CLOSED() Close("bank") end
 function H.PLAYERBANKSLOTS_CHANGED() if at.bank then Inventory.Schedule() end end

@@ -23,6 +23,7 @@ Prices.lua
 Exits.lua
 Ledger.lua
 Mail.lua
+MailLog.lua
 MailHand.lua
 Post.lua
 Carry.lua

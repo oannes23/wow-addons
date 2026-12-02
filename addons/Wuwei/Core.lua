@@ -91,7 +91,7 @@ local function Do(cmd, rest)
     end
   elseif cmd == "toggle" then
     ns.db.enabled = not ns.db.enabled
-    if not ns.db.enabled then ns.Panel.Hide() ns.Post.Hide() ns.Keys.Banner.Hide() ns.Steals.Stop("off") ns.Vendor.Hide() end
+    if not ns.db.enabled then ns.Panel.Hide() ns.Post.Hide() ns.Keys.Banner.Hide() ns.Steals.Stop("off") ns.Sellers.StopSweep("off") ns.Vendor.Hide() end
     Say(format("enabled: %s", tostring(ns.db.enabled)))
   elseif cmd == "shuttle" then
     local arg = rest:lower()
@@ -198,6 +198,8 @@ local function Do(cmd, rest)
   elseif cmd == "want" or cmd == "unwant" or cmd == "wanted" then -- D-103: the wanted list
     ns.Wanted.Slash(cmd, rest)
     if ns.Steals.ResetWanted then ns.Steals.ResetWanted() end
+  elseif cmd == "sellers" then -- D-105: seller sightings (counts only) and the seller sweep
+    for _, line in ipairs(ns.Sellers.Slash(rest)) do Say(line) end
   elseif cmd == "stock" then -- D-102: the bank alt's inventory snapshot
     for _, line in ipairs(ns.Inventory.Slash(rest)) do Say(line) end
   elseif cmd == "partner" then -- D-086
@@ -214,7 +216,7 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|stop] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -307,6 +309,7 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   ns.Keys.Init()
   ns.MailHand.Init()
   ns.Steals.Init()
+  ns.Sellers.Init() -- D-105: after the Data files, so ns.SELLERS.through prunes
   ns.Vendor.Init()
   ns.Suggest.Init()
   ns.RegisterOrrery()

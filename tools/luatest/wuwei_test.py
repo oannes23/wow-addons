@@ -80,7 +80,7 @@ loadReq = {}
 C_Item = { GetItemNameByID = function(id) return NAMES[id] end, RequestLoadItemDataByID = function(id) loadReq[#loadReq+1] = id end }
 """
 
-TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Data/Snipes.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailLog.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Wanted.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "SnipeLog.lua", "Snipes.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "MerchantLog.lua", "Inventory.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Core.lua"]
+TOC_LUA = ["Locales/enUS.lua", "Data/Builtin.lua", "Data/Plan.lua", "Data/Prices.lua", "Data/Carry.lua", "Data/Uses.lua", "Data/Snipes.lua", "Plan.lua", "Role.lua", "House.lua", "Camp.lua", "Prices.lua", "Exits.lua", "Ledger.lua", "Mail.lua", "MailLog.lua", "MailHand.lua", "Post.lua", "Carry.lua", "CarryList.lua", "Wanted.lua", "Proposals.lua", "Repost.lua", "Sync.lua", "SnipeLog.lua", "Snipes.lua", "Tooltip.lua", "Markets.lua", "Shop.lua", "Vendor.lua", "MerchantLog.lua", "Inventory.lua", "Panel.lua", "Suggest.lua", "Steals.lua", "Keys.lua", "Sellers.lua", "Core.lua"]
 
 
 def toc_files():

@@ -73,6 +73,7 @@ local function OnBrowseList()
   if not ok or mode == nil then return true end
   return mode == modes.Buy
 end
+Steals.OnBrowseList = OnBrowseList -- D-105: the seller sweep sends on the browse list only, too
 
 local lastHouse -- last house detected at an AH (or confidently elsewhere)
 

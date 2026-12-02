@@ -358,6 +358,11 @@ local function Build()
   f.smode:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -46)
   f.smode:SetScript("OnClick", OnScanMode)
   f.smode:Hide()
+  f.sweep = CreateFrame("Button", nil, f, "UIPanelButtonTemplate") -- D-105: seller sweep start / stop
+  f.sweep:SetSize(96, 16)
+  f.sweep:SetPoint("TOPRIGHT", f, "TOPRIGHT", -108, -46)
+  f.sweep:SetScript("OnClick", function() if ns.Sellers then ns.Sellers.Toggle() end end)
+  f.sweep:Hide()
   f.steals = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- status line of the current mode
   f.steals:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -50)
   f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -408,12 +413,22 @@ function Panel.Refresh()
   elseif mode == "snipes" then
     status = house and ns.Snipes.StatusText() or ""
   end
+  if mode == "steals" and ns.Sellers then -- D-105: "sweep N/M" joins the steals status line
+    local sw = ns.Sellers.StatusText()
+    if sw ~= "" then status = status ~= "" and (status .. " · " .. sw) or sw end
+  end
   f.steals:SetText(status)
   if mode == "steals" and ns.Steals then
     f.smode:SetText(ns.Steals.Mode() == "wanted" and L["Mode: Wanted"] or L["Mode: All"])
     f.smode:Show()
   else
     f.smode:Hide()
+  end
+  if mode == "steals" and ns.Sellers then
+    f.sweep:SetText(ns.Sellers.Active() and L["Stop sweep"] or L["Seller sweep"])
+    f.sweep:Show()
+  else
+    f.sweep:Hide()
   end
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end
   local checks = mode == "steals" and ns.Steals and ns.Steals.CheckCount and ns.Steals.CheckCount() or 0

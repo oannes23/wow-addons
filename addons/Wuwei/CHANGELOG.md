@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.0 (unreleased)
+- **Seller sightings** (SPEC D-105). Whenever an item or commodity search shows its listings at the Horde (114) or Blackwater (117) auction house, from Wuwei or from Blizzard's own AH window, Wuwei saves one line per listing: when, which house, the item, quantity, price per unit, time left (items), and the sellers the listing names. Your own auctions are left out (yours and every character that has logged in with Wuwei). The same listing seen again within an hour isn't saved twice. Up to 30,000 lines are kept, and lines the pipeline has already imported are cleared at login. Nothing goes into the ledger.
+- **Seller sweep** (SPEC D-105). A `Seller sweep` button on the Steals tab (or `/wuwei sellers sweep`) searches each item on the pipeline's market list (or your carry and wanted lists, until it ships one), one at a time, so the sightings cover your markets regularly. It shares Wuwei's search limit and always leaves room for your own searches; it waits while a steals scan runs, while an item or Sell page is open, and for a few seconds after you search. The status line shows `sweep N/M`. Closing the AH or clicking `Stop sweep` stops it; the next sweep at the same house picks up where it stopped. The browse list may need a fresh search after a sweep.
+- `/wuwei sellers` shows how many sightings are stored (per house), how many different sellers they name (a count, never the names), the last sweep and what the pipeline has imported.
+
 ## 0.23.1
 - **Fix: bank-alt stock and gold read as empty after logging out** (SPEC D-102, D-104). At logout the game already reports empty bags and 0 gold, and Wuwei's logout scan saved that over the real counts, so the pipeline saw every bank alt with empty bags and no gold. Wuwei no longer scans at logout, and the login scan now waits until the bags have loaded.
 

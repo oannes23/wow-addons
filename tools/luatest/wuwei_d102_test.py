@@ -107,6 +107,8 @@ def test_login_counts_the_bags_and_stamps_time_and_house():
     rt, ns, g = boot()
     bags(rt, "{ [-1] = { { 9999, 1 } }, [0] = { { 4338, 20 }, false, { 4338, 5 } }, [1] = { { 2772, 10 } }, [5] = { { 3357, 3 } } }")
     g.fire("PLAYER_ENTERING_WORLD", True, False)
+    assert snap(ns) is None                                      # 0.23.1: scheduled, not read mid-load
+    g.runTimers()
     s = snap(ns)
     assert items(s.bags) == {4338: 25, 2772: 10, 3357: 3}       # stacks summed, keyring left out, reagent bag in
     assert s.bags.ts == g.server and s.ts == g.server and s.why == "login"
@@ -118,6 +120,7 @@ def test_bag_changes_are_debounced_into_one_scan():
     rt, ns, g = boot()
     bags(rt, "{ [0] = { { 4338, 20 } } }")
     g.fire("PLAYER_ENTERING_WORLD", True, False)
+    g.runTimers()
     bags(rt, "{ [0] = { { 4338, 7 } } }")
     for _ in range(5):
         g.fire("BAG_UPDATE_DELAYED")
@@ -133,6 +136,7 @@ def test_bank_is_read_only_while_open_and_kept_after():
     bags(rt, "{ [0] = { { 4338, 1 } }, [6] = { { 2772, 20 }, { 2772, 20 } }, [7] = { { 3357, 4 } }, [15] = { { 8153, 2 } } }")
     g.bankReadable = True                                        # readable, but the bank isn't open: not read
     g.fire("PLAYER_ENTERING_WORLD", True, False)
+    g.runTimers()
     assert snap(ns).bank is None
     g.fire("BANKFRAME_OPENED")
     g.runTimers()
@@ -212,15 +216,24 @@ def test_closing_with_nothing_pending_does_not_rescan():
     assert snap(ns).ts == t0
 
 
-def test_logout_scans_and_secret_values_are_skipped():
+def test_logout_reads_nothing_and_secret_values_are_skipped():
+    """0.23.1 (P-026): at PLAYER_LOGOUT the client reads empty bags and 0 gold, so logout keeps the last counts."""
     rt, ns, g = boot()
     bags(rt, "{ [0] = { { 4338, SECRET }, { SECRET, 3 }, { 2772, 4 } } }")
     rt.execute("MAIL = { { items = { { 13518, SECRET }, { 3357, 2 } } } }")
     g.fire("MAIL_SHOW")
-    g.fire("PLAYER_LOGOUT")
+    g.runTimers()
     s = snap(ns)
     assert ns.Inventory.lastError is None, ns.Inventory.lastError
-    assert items(s.bags) == {2772: 4} and items(s.mail) == {3357: 2} and s.why == "logout"
+    assert items(s.bags) == {2772: 4} and items(s.mail) == {3357: 2}
+    t0 = s.ts
+    bags(rt, "{ [0] = {} }")                     # what the client shows at logout
+    rt.execute("MAIL = {}")
+    g.server = g.server + 30
+    g.fire("PLAYER_LOGOUT")
+    g.runTimers()
+    s = snap(ns)
+    assert items(s.bags) == {2772: 4} and items(s.mail) == {3357: 2} and s.ts == t0
 
 
 def test_stock_lines():

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.23.1
+- **Fix: bank-alt stock and gold read as empty after logging out** (SPEC D-102, D-104). At logout the game already reports empty bags and 0 gold, and Wuwei's logout scan saved that over the real counts, so the pipeline saw every bank alt with empty bags and no gold. Wuwei no longer scans at logout, and the login scan now waits until the bags have loaded.
+
 ## 0.23.0
 - **Wanted list** (SPEC D-103). The goods you keep an eye out for (Darkmoon Faire inputs, holiday goods, cheap raid components, smuggling options) come from the pipeline's `wanted.csv`, each with a tag, a house (or both), a buy limit (yours, or an automatic one from recent floors and sales), an optional quantity and an optional date window. When one is listed at or under its limit, the Steals tab shows a yellow WANTED row with the price, the limit and where it came from, the tag, how many you still want and how many sit under the limit, with the same ping and Search hand-off as steals. Carry lines with a buy limit are looked for too (CARRY rows). Wuwei never buys.
 - **Wanted scan mode** (SPEC D-103). The Steals tab has a `Mode: All / Wanted` button (also `/wuwei steals wanted|all` and the Orrery menu). Wanted checks only your wanted list and carry buy lines, in one click; All scans the whole watchlist as before, with the wanted list always first so the search budget never cuts it.

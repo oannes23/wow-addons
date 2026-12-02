@@ -147,3 +147,9 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Cause: the item has a SellPrice in the extracted DB2, but no merchant pays it. ItemSparse `Flags_1 & 0x1000` is set on it and on 417 other items (rogue poisons, enchanting materials, "Bloated" fish, legendaries) and on no vendorable reagent checked; reading that bit as "no vendor sale" is [INFER], pending a second item tested (Wuwei checklist 83). Related: P-011 (GetItemInfo's price can be 4x too high).
 - Rule: a vendor price used as an **exit** (snipe floors, "vendor it" advice) needs a second source: the game's tooltip data (`C_TooltipInfo.GetItemByID`, `SellPrice` line or `ITEM_UNSELLABLE`) in the addon, and the no-sell flag plus a confirmed list in the pipeline. Keep using SellPrice for deposits. A book that sits under the vendor price for hours is itself a sign the vendor exit isn't real.
 
+## P-026 · At PLAYER_LOGOUT the bags read empty and GetMoney() reads 0 (2026-12-02)
+- Symptom: Wuwei 0.23.0's bank-alt snapshots (D-102 bags/mail, D-104 gold) showed both alts with 0 items in their bags and 0 copper, each stamped with the logout time; the owner had 3 unposted manuals in the bags and gold on both alts [INGAME 2026-12-02]. The pipeline's reconciliation counted the bag goods as missing stock.
+- Cause: Wuwei scanned on `PLAYER_LOGOUT`. By then `C_Container.GetContainerItemInfo` returns nothing for the bag slots and `GetMoney()` returns 0, so the scan wrote empty counts over the last good ones. `/wuwei stock` in play read correctly, which hid it.
+- Also: a read at the first `PLAYER_ENTERING_WORLD` may run before the bags load; schedule it instead.
+- Rule: never snapshot player state at `PLAYER_LOGOUT`: the SavedVariables keep the last in-play read anyway. Read on change events (debounced) and schedule the login read. If a snapshot must survive a teardown, treat an all-empty read as "unreadable" and keep the previous value.
+

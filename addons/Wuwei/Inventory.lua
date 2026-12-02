@@ -192,13 +192,14 @@ function Inventory.Scan(why)
 end
 
 -- Debounce: one scan DEBOUNCE s after the last change.
-function Inventory.Schedule()
+function Inventory.Schedule(why)
   if not IsBank() then return end
+  why = why or "change"
   pending = true
-  if not (C_Timer and C_Timer.After) then Inventory.Scan("change") return end
+  if not (C_Timer and C_Timer.After) then Inventory.Scan(why) return end
   gen = gen + 1
   local mine = gen
-  C_Timer.After(Inventory.DEBOUNCE, function() if mine == gen then Inventory.Scan("change") end end)
+  C_Timer.After(Inventory.DEBOUNCE, function() if mine == gen then Inventory.Scan(why) end end)
 end
 
 -- A frame closes: scan at once if a change is still waiting (an item taken just before closing), then stop reading it.
@@ -267,8 +268,11 @@ end
 -- Events
 ----------------------------------------------------------------------------------------------------
 local H = {}
-function H.PLAYER_ENTERING_WORLD() Inventory.Scan("login") end
-function H.PLAYER_LOGOUT() Inventory.Scan("logout") end
+-- 0.23.1: login schedules one scan (after the bags have loaded) and logout scans nothing. At PLAYER_LOGOUT the client
+-- reads every bag as empty and GetMoney() as 0 [INGAME 2026-12-02, both bank alts], so a logout scan overwrote the
+-- good counts with zeros (pitfall P-026). A change made in the last DEBOUNCE s before logging out is missed instead.
+function H.PLAYER_ENTERING_WORLD() Inventory.Schedule("login") end
+function H.PLAYER_LOGOUT() gen, pending = gen + 1, false end -- void a pending timer; read nothing
 function H.BAG_UPDATE_DELAYED() Inventory.Schedule() end
 function H.PLAYER_MONEY() Inventory.Schedule() end -- D-104: gold, debounced like the bags
 function H.BANKFRAME_OPENED() Open("bank") end

@@ -3,6 +3,7 @@
 ## 0.22.0
 - **Merchant sales are recorded** (SPEC D-098). Selling to a merchant adds a `vendor` row to the ledger (item, quantity, what the merchant paid), and buying it back adds a `buyback` row, read from the merchant's buyback list. The character's trading house goes with it, so the pipeline can tell vendor exits from AH sales and smuggles. Wuwei's own P&L counts merchant money as revenue and cash; `/wuwei ledger` shows the merchant share.
 - **Fix: identical stacks sold to a full buyback list are recorded** (SPEC D-099). Once the merchant's buyback list holds 12 stacks, selling another stack identical to the one it pushes out changed nothing Wuwei could see, so those sales went unrecorded (100 of 347 fish in one visit). Wuwei now also watches your money while a merchant is open and books an unexplained rise that matches the newest stack's price as that sale.
+- **Fix: a price under the carry floor no longer posts silently** (SPEC D-100). Blizzard fills the price box with the cheapest listing. When that listing is below the line's floor, Wuwei says HOLD and leaves the box alone, so the cheap price was one click from posting (a 13g item went up at 5g70). The post box now shows a red `CHECK PRICE: ... is under your carry floor ...` line, and the HOLD line names the price in the box.
 - **Snipe-key buys are tagged** (SPEC D-098). A purchase made with the snipe key carries `via = "snipe"` in the ledger, so the pipeline can follow sniped goods to their exit and report profit by lane (snipe to vendor, snipe to AH, smuggle, flips).
 
 ## 0.21.1

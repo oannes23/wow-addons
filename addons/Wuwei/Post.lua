@@ -180,10 +180,16 @@ end
 -- Price guard (0.21.1): a typed price far from the live market is almost always a slip (11-30: a pattern posted at
 -- 8g13 against a 15g13 floor, boots at 69g00s90c meant as 69s90c). Pure: unit = the typed price, lowest = the cheapest
 -- listing that isn't yours (nil = none), ask = the carry ask or nil. Returns a warning text or nil.
+-- D-100: floor = the carry verdict's floor or nil. A price under it is flagged first: on HOLD Wuwei leaves the box
+-- alone, and Blizzard pre-fills it with the cheapest listing (12-01: Outrider's Gloves posted at a 5g70 listing's price
+-- against a 12g99 ask; the 60 % check passes a price that equals a cheap listing).
 Post.GUARD_LOW, Post.GUARD_HIGH = 0.6, 3
-function Post.Guard(unit, lowest, ask)
+function Post.Guard(unit, lowest, ask, floor)
   if not (unit and unit > 0) then return nil end
   local Money = ns.Plan.Money
+  if floor and floor > 0 and unit < floor then
+    return format(L["CHECK PRICE: %s is under your carry floor %s"], Money(unit), Money(floor))
+  end
   if lowest and lowest > 0 then
     if unit < Post.GUARD_LOW * lowest then
       return format(L["CHECK PRICE: %s is under %d%% of the cheapest listing %s"], Money(unit), Post.GUARD_LOW * 100, Money(lowest))
@@ -299,11 +305,13 @@ function Post.Update()
     local ok, r = pcall(Carry.Live, s.frame, s.isCommodity, s.itemID, e and e.ask or nil, s.loc)
     if ok then live = r else Post.Trace("live ERROR %s", tostring(r)) end
   end
-  local guard = live and live.ready and Post.Guard(s.unit, live.lowest, e and e.ask)
+  local v = e and Carry.Verdict(e, live, c.basis)
+  local ready = live and live.ready
+  -- The floor check needs no listings (D-100); the market checks wait for this item's listings.
+  local guard = Post.Guard(s.unit, ready and live.lowest or nil, ready and e and e.ask or nil, v and v.floor)
   if guard then c.warnings[#c.warnings + 1] = { code = "guard", text = guard } end
   local lines = Post.Lines(c)
   if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
-    local v = Carry.Verdict(e, live, c.basis)
     c.carry, c.verdict = e, v
     local sig = s.itemID .. v.action .. tostring(v.price)
     if sig ~= Post.lastVerdict then -- trace each change of verdict, not every price-box keystroke
@@ -312,6 +320,9 @@ function Post.Update()
         tostring(live and live.ready), tostring(live and live.lowest), live and live.why and (", " .. live.why) or "")
     end
     local head = Carry.Lines(e, v)
+    if v.action == "hold" and s.unit and s.unit > 0 then -- D-100: say what Post would list at
+      head[2] = head[2] .. format(L[" · box %s"], ns.Plan.Money(s.unit))
+    end
     if v.price and ns.db.postFill == true then
       if s.unit == v.price then head[#head] = head[#head] .. L[" · filled"] else Post.ScheduleFill() end
     end

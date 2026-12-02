@@ -26,6 +26,13 @@ Researched 2026-11-08: three research agents, plus a direct check of the API sou
 **Addon side** [SRC]:
 - No AH API returns secret values. Scan data is plain numbers and strings.
 - Full scan: `ReplicateItems()` → `REPLICATE_ITEM_LIST_UPDATE` → `GetReplicateItemInfo(i)`. Community convention is about one scan per 15 minutes.
+- **ReplicateItems on Forever** [INGAME 2026-12-02, Blackwater, owner's probe; Wuwei SPEC D-105 checklist 97]:
+  - **Speed:** `REPLICATE_ITEM_LIST_UPDATE` arrived 2.0 s after the call, with 40,909 rows (the whole house, commodities included: Linen Cloth had 71 rows, one per auction). No freeze.
+  - **Item info:** `hasAllInfo` was true on 31,693 rows (77 %); the rest were items not yet loaded.
+  - **Seller name:** `owner` (return 14) was set on only **42 rows**.
+  - **Cooldown:** a second call minutes later fired no event, so a cooldown applies (length unknown).
+  - **After the cooldown:** re-reading the rows gave 0 `owner`, 0 `ownerFullName` and 0 distinct sellers.
+  - **Rule:** don't use the replicate scan for sellers on Forever. Seller names come from search results (`owners` on `ItemSearchResultInfo`/`CommoditySearchResultInfo`), which the AH UI shows as the seller's name or "N sellers" [INGAME 2026-12-02].
 - Targeted searches are capped at 100/min (doc comment).
 - `HasRestrictions` (one hardware event per action): `PostItem`, `PostCommodity`, `Confirm*`, `PlaceBid`, `StartCommoditiesPurchase`, `CancelAuction`. Reading data can be automated; acting on it can't.
 

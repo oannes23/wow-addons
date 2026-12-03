@@ -10,7 +10,11 @@
 -- Carry lines with a buy limit (D-073) are goods we look for too: Wanted.Set adds them at their `from` house as
 -- src "carry" rows (label CARRY), with carry's own quantity rule (qty minus the larger of bag count and units bought,
 -- Keys.lua Gate). An item on both lists is the wanted line's.
--- Read-only apart from WuweiDB.wantedEdits: no AH call here.
+-- D-106: a line's `tag` names its set. ns.WANTED.sets = { { id, label, kind = "holiday"|"always"|"manual", default?,
+-- from?, to? (unix s), event?, note? } } is the pipeline's catalog; a line whose tag is in no set (or has no tag) is in
+-- the implicit set "other", always active. The owner's choice per set: WuweiDB.wantedSets = { [id] = "auto"|"on"|"off" }.
+-- Lines of an inactive set are left out of Wanted.Set (Resolve says "set off"); carry buy lines never are.
+-- Read-only apart from WuweiDB.wantedEdits and WuweiDB.wantedSets: no AH call here.
 local _, ns = ...
 local L = ns.L
 
@@ -101,6 +105,168 @@ local function Generated()
   return w and (ns.Plan.ParseTime(w.generated) or Num(w.generatedAt)) or nil
 end
 
+----------------------------------------------------------------------------------------------------
+-- Sets (SPEC D-106). Foreign data (D-062): a set needs a string id (^[%w_-]+$, at most 24 characters, compared
+-- lower-cased) and a string label; a missing or unknown kind reads as "always"; numbers are type-checked; a malformed
+-- set is dropped, so its lines fall to "other". `default` is read but not used: `auto` follows `kind` (D-106).
+----------------------------------------------------------------------------------------------------
+Wanted.OTHER = "other"
+Wanted.STATES = { auto = true, on = true, off = true }
+local KINDS = { holiday = true, always = true, manual = true }
+
+local function Text(v, n)
+  if type(v) ~= "string" then return nil end
+  v = v:gsub("[%c|]", " "):match("^%s*(.-)%s*$")
+  return v ~= "" and v:sub(1, n) or nil
+end
+
+local function CleanSet(raw)
+  if type(raw) ~= "table" then return nil end
+  local id = raw.id
+  if type(id) ~= "string" or #id > 24 or not id:match("^[%w_%-]+$") then return nil end
+  id = id:lower()
+  if id == Wanted.OTHER then return nil end -- reserved for the implicit set
+  local label = Text(raw.label, 40)
+  if not label then return nil end
+  local s = { id = id, label = label, kind = KINDS[raw.kind] and raw.kind or "always",
+    from = Num(raw.from), to = Num(raw.to), event = Text(raw.event, 60), note = Text(raw.note, 120) }
+  if type(raw.default) == "boolean" then s.default = raw.default end
+  return s
+end
+
+-- The cleaned catalog in file order (the first of a duplicate id kept), and id -> set.
+function Wanted.Catalog()
+  local w, list, byID = ns.WANTED, {}, {}
+  for _, r in ipairs(type(w) == "table" and type(w.sets) == "table" and w.sets or {}) do
+    local s = CleanSet(r)
+    if s and not byID[s.id] then list[#list + 1] = s byID[s.id] = s end
+  end
+  return list, byID
+end
+
+-- The set a line belongs to: its tag when the catalog has that set, else "other".
+local function SetOf(line, byID)
+  local tag = type(line.tag) == "string" and line.tag:lower()
+  return tag and byID[tag] and tag or Wanted.OTHER
+end
+
+local function Day(t) return date("!%m-%d", t) end -- UTC days, as the wanted.csv dates (D-103)
+
+local function Choice(id)
+  local t = ns.db and type(ns.db.wantedSets) == "table" and ns.db.wantedSets
+  local v = t and t[id]
+  return Wanted.STATES[v] and v or "auto"
+end
+
+-- What `auto` means for a set at `now`: active (bool) and a short why ("on", "off", "from 12-04", "until 12-10", ...).
+function Wanted.AutoState(s, now)
+  now = now or Now()
+  if s.kind == "manual" then return false, L["off"] end
+  if s.kind ~= "holiday" then return true, L["on"] end
+  if not (s.from or s.to) then return false, L["off, no window"] end
+  if s.from and now < s.from then return false, format(L["from %s"], Day(s.from)) end
+  if s.to and now > s.to then return false, format(L["ended %s"], Day(s.to)) end
+  if s.to then return true, format(L["until %s"], Day(s.to)) end
+  return true, L["on"]
+end
+
+-- id -> active for every catalog set and "other"; and the catalog's id -> set.
+function Wanted.ActiveMap(now)
+  now = now or Now()
+  local list, byID = Wanted.Catalog()
+  local act = { [Wanted.OTHER] = true }
+  for _, s in ipairs(list) do
+    local c = Choice(s.id)
+    if c == "auto" then act[s.id] = (Wanted.AutoState(s, now)) else act[s.id] = c == "on" end
+  end
+  return act, byID
+end
+
+-- The line's set is active (always true for "other", so for every line when the data has no catalog).
+function Wanted.InActiveSet(line, now, act, byID)
+  if not act then act, byID = Wanted.ActiveMap(now) end
+  return act[SetOf(line, byID)] ~= false
+end
+
+-- The catalog, then "other": { id, label, kind, state = auto|on|off, active, why, n (wanted lines in it), autoActive,
+-- autoWhy (what Auto would do now), from?, to?, event?, note?, implicit? (other) }.
+function Wanted.Sets(now)
+  now = now or Now()
+  local list, byID = Wanted.Catalog()
+  local count = {}
+  for _, line in ipairs(Wanted.Lines()) do
+    local id = SetOf(line, byID)
+    count[id] = (count[id] or 0) + 1
+  end
+  local out = {}
+  for _, s in ipairs(list) do
+    local e = {}
+    for k, v in pairs(s) do e[k] = v end
+    e.state, e.n = Choice(s.id), count[s.id] or 0
+    e.autoActive, e.autoWhy = Wanted.AutoState(s, now)
+    if e.state == "auto" then e.active, e.why = e.autoActive, e.autoWhy
+    else e.active, e.why = e.state == "on", e.state == "on" and L["on (your choice)"] or L["off (your choice)"] end
+    out[#out + 1] = e
+  end
+  out[#out + 1] = { id = Wanted.OTHER, label = L["Other (untagged)"], kind = "always", state = "auto", active = true,
+    why = L["always on"], autoActive = true, autoWhy = L["always on"], n = count[Wanted.OTHER] or 0, implicit = true }
+  return out
+end
+
+-- Sets one catalog set's choice: true, or false and why ("unknown set", "other is always on", "bad state").
+function Wanted.SetState(id, v)
+  id = type(id) == "string" and id:lower() or nil
+  if not Wanted.STATES[v] then return false, "bad state" end
+  if id == Wanted.OTHER then return false, "other is always on" end
+  local _, byID = Wanted.Catalog()
+  if not (id and byID[id]) then return false, "unknown set" end
+  local db = ns.db
+  if type(db) ~= "table" then return false, "no saved variables" end
+  if type(db.wantedSets) ~= "table" then db.wantedSets = {} end
+  db.wantedSets[id] = v
+  return true
+end
+
+-- The active catalog set ids (no "other") in catalog order; empty when the data has no catalog.
+function Wanted.ActiveIDs(now)
+  local ids = {}
+  for _, s in ipairs(Wanted.Sets(now)) do
+    if s.active and not s.implicit then ids[#ids + 1] = s.id end
+  end
+  return ids
+end
+
+function Wanted.HasSets() return #(Wanted.Catalog()) > 0 end
+
+local function SetLine(s)
+  return format("%s: %s · %s · %s", s.id, s.active and L["active"] or L["inactive"],
+    s.state == "auto" and format(L["auto (%s)"], s.why) or s.why,
+    format(L["%d items"], s.n)) .. (s.implicit and "" or (" · " .. s.label))
+end
+
+function Wanted.SetsLines(now)
+  local sets = Wanted.Sets(now)
+  local out = { #sets == 1 and L["wanted sets: none in the data (every line is active)"]
+    or format(L["wanted sets: %d · /wuwei sets <id> auto|on|off"], #sets - 1) }
+  for _, s in ipairs(sets) do out[#out + 1] = "  " .. SetLine(s) end
+  return out
+end
+
+-- "/wuwei sets" lists the sets; "/wuwei sets <id> auto|on|off" sets one. Returns the chat lines.
+function Wanted.SetsSlash(rest)
+  local id, v = (rest or ""):lower():match("^%s*(%S*)%s*(%S*)")
+  if id == "" then return Wanted.SetsLines() end
+  local ok, why = Wanted.SetState(id, v)
+  if not ok then
+    if why == "bad state" then return { L["usage: /wuwei sets [<id> auto|on|off]"] } end
+    return { L["wanted sets: "] .. L[why] .. (why == "unknown set" and (" (" .. id .. ")") or "") }
+  end
+  for _, s in ipairs(Wanted.Sets()) do
+    if s.id == id then return { L["wanted sets: "] .. SetLine(s) } end
+  end
+  return {}
+end
+
 -- id -> { {ts, qty}, ... }: the trading book's buys (book "main" is play, D-081; as Carry.Acquired, D-083). Built once per
 -- Wanted.Set so a long list doesn't walk the ledger once per line.
 function Wanted.BuyIndex()
@@ -125,10 +291,12 @@ function Wanted.Bought(id, since, idx)
 end
 
 -- The line resolved for `house` at `now`: entry { id, src = "wanted", buyMax, basis, tag, qty?, left?, commodity? },
--- or nil and the reason it doesn't alert ("other house", "not yet", "ended", "done", "no price", "auto stale").
-function Wanted.Resolve(line, house, now, idx)
+-- or nil and the reason it doesn't alert ("other house", "set off", "not yet", "ended", "done", "no price", "auto stale").
+-- `act`, `byID`: Wanted.ActiveMap (computed here when not given).
+function Wanted.Resolve(line, house, now, idx, act, byID)
   now = now or Now()
   if line.house and line.house ~= house then return nil, "other house" end
+  if not Wanted.InActiveSet(line, now, act, byID) then return nil, "set off" end -- D-106
   if Num(line.from) and now < line.from then return nil, "not yet" end
   if Num(line.to) and now > line.to then return nil, "ended" end
   local buyMax, basis = Num(line.set), "set"
@@ -179,14 +347,16 @@ local function CarryEntries(house, now, into)
   end
 end
 
--- id -> entry for everything the wanted scan looks for at `house` now: active wanted lines, then carry buy lines.
+-- id -> entry for everything the wanted scan looks for at `house` now: active wanted lines (of active sets, D-106),
+-- then carry buy lines (never filtered by sets).
 function Wanted.Set(house, now)
   local out = {}
   if not house then return out end
   now = now or Now()
   local idx = Wanted.BuyIndex()
+  local act, byID = Wanted.ActiveMap(now) -- D-106: once per call, not once per line
   for _, line in ipairs(Wanted.Lines()) do
-    local e = Wanted.Resolve(line, house, now, idx)
+    local e = Wanted.Resolve(line, house, now, idx, act, byID)
     if e then out[e.id] = e end
   end
   CarryEntries(house, now, out)

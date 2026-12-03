@@ -198,6 +198,10 @@ local function Do(cmd, rest)
   elseif cmd == "want" or cmd == "unwant" or cmd == "wanted" then -- D-103: the wanted list
     ns.Wanted.Slash(cmd, rest)
     if ns.Steals.ResetWanted then ns.Steals.ResetWanted() end
+  elseif cmd == "sets" then -- D-106: wanted sets, Auto/On/Off per set
+    for _, line in ipairs(ns.Wanted.SetsSlash(rest)) do Say(line) end
+    if ns.Steals.ResetWanted then ns.Steals.ResetWanted() end
+    if ns.Panel.Refresh then ns.Panel.Refresh() end
   elseif cmd == "sellers" then -- D-105: seller sightings (counts only) and the seller sweep
     for _, line in ipairs(ns.Sellers.Slash(rest)) do Say(line) end
   elseif cmd == "stock" then -- D-102: the bank alt's inventory snapshot
@@ -216,13 +220,44 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
-      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|stop|debug] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|stop|debug] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | sets [<id> auto|on|off] | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
 local function OnSlash(msg)
   local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   Do(cmd, rest)
+end
+
+-- D-106: a "Wanted sets" header and one Auto/On/Off choice per catalog set, built from the data at registration (none
+-- when the data has no catalog; "other" is always on, so it gets no option). The Auto value's label shows what Auto
+-- does now; get() refreshes it, as Orrery reads the values after calling get each time the menu opens.
+local function SetOptions(L)
+  local W, out = ns.Wanted, {}
+  local ok, sets = pcall(W.Sets)
+  if not ok or type(sets) ~= "table" then return out end
+  local KIND_TIP = { holiday = L["Auto follows the holiday's window from the calendar."],
+    always = L["Auto: on unless you turn it off."], manual = L["Auto: off unless you turn it on."] }
+  for _, s in ipairs(sets) do
+    if not s.implicit then
+      if #out == 0 then out[1] = { type = "header", label = L["Wanted sets"] } end
+      local id = s.id
+      local values = { { "auto", format(L["Auto (%s)"], s.autoWhy) }, { "on", L["On"] }, { "off", L["Off"] } }
+      local tip = (KIND_TIP[s.kind] or "") .. ((s.event or s.note) and (" " .. (s.note or s.event)) or "")
+      out[#out + 1] = { type = "choice", label = format(L["%s (%d items)"], s.label, s.n), values = values, tip = tip,
+        get = function()
+          for _, x in ipairs(W.Sets()) do
+            if x.id == id then
+              values[1][2] = format(L["Auto (%s)"], x.autoWhy)
+              return x.state
+            end
+          end
+          return "auto"
+        end,
+        set = function(v) Do("sets", id .. " " .. v) end }
+    end
+  end
+  return out
 end
 
 -- Orrery menu (SPEC D-070): every set/run goes through Do, so chat lines, panel refreshes and hides match the slash.
@@ -232,7 +267,7 @@ local function OrreryOptions()
   local function flip(cmd, want, cur)
     if (want and true or false) ~= (cur and true or false) then Do(cmd) end
   end
-  return {
+  local opts = {
     { type = "action", label = L["Open carry list"], run = function() Do("list") end,
       tip = L["Review and edit the smuggle plan: routes, prices, quantities."] },
     { type = "toggle", label = L["This character is the bank alt"], get = function() return ns.Role.Me() == "bank" end,
@@ -281,6 +316,9 @@ local function OrreryOptions()
       tip = L["Needs the auction house open."] },
     { type = "action", label = L["Check open rows"], run = function() Do("steals", "check") end },
     { type = "action", label = L["Stop the scan"], run = function() Do("steals", "stop") end },
+  }
+  for _, o in ipairs(SetOptions(L)) do opts[#opts + 1] = o end -- D-106
+  local rest = {
     { type = "header", label = L["Vendors"] },
     { type = "toggle", label = L["Vendor flip alerts"], get = function() return ns.db.vendor ~= false end,
       set = function(v) Do("vendor", v and "on" or "off") end },
@@ -292,6 +330,8 @@ local function OrreryOptions()
     { type = "action", label = L["Bind the default keys"], run = function() Do("keys", "default") end,
       tip = L["Binds only keys that are free; never in combat."] },
   }
+  for _, o in ipairs(rest) do opts[#opts + 1] = o end
+  return opts
 end
 
 function ns.RegisterOrrery()

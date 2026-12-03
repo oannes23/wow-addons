@@ -1019,7 +1019,26 @@ local function WantedCount()
 end
 Steals.WantedCount = WantedCount
 
+-- D-106: in Wanted mode, " · sets: faire, smuggle" (the active catalog sets); nothing when the data has no catalog.
+local function SetsSuffix()
+  local W = ns.Wanted
+  if Steals.Mode() ~= "wanted" or not (W and W.HasSets) then return "" end
+  local ok, has = pcall(W.HasSets)
+  if not (ok and has) then return "" end
+  local ok2, ids = pcall(W.ActiveIDs)
+  if not (ok2 and type(ids) == "table") then return "" end
+  return format(L[" · sets: %s"], #ids > 0 and table.concat(ids, ", ") or L["none"])
+end
+
+local StatusBody
+
 function Steals.StatusText()
+  local text = StatusBody()
+  if text == "" then return text end
+  return text .. SetsSuffix()
+end
+
+function StatusBody()
   if not Steals.On() then return "" end
   if (Steals.Mode() == "wanted" or not Steals.PlanOn()) and not S.active then -- D-103: only the wanted set to scan
     local n = 0

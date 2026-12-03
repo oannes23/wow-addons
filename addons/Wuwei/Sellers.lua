@@ -425,8 +425,11 @@ function Sellers.List()
     if type(raw) == "table" then add(raw.id) end
   end
   local okw, lines = Call(ns.Wanted and ns.Wanted.Lines)
+  local oka, act, byID = Call(ns.Wanted and ns.Wanted.ActiveMap) -- D-106: lines of inactive sets aren't swept
   for _, line in ipairs(okw and type(lines) == "table" and lines or {}) do
-    if type(line) == "table" then add(line.id) end
+    if type(line) == "table" and not (oka and type(act) == "table" and not ns.Wanted.InActiveSet(line, nil, act, byID)) then
+      add(line.id)
+    end
   end
   return out, "carry and wanted lists"
 end

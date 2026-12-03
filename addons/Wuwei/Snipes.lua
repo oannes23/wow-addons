@@ -11,7 +11,9 @@ local type, ipairs, floor, format = type, ipairs, math.floor, string.format
 local Snipes = {}
 ns.Snipes = Snipes
 
-Snipes.MAX_VENDOR, Snipes.MAX_MATS = 25, 10
+-- D-107: every tier of a category by item level, so up to 40 ids; a category wraps onto as many lines as it needs.
+Snipes.MAX_VENDOR, Snipes.MAX_MATS = 25, 40
+Snipes.PER_LINE = 20 -- icons per material line when the caller doesn't say (Panel passes its own width's count)
 
 local function Num(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
 local function PosInt(v) return type(v) == "number" and v == floor(v) and v > 0 and v < 2 ^ 31 and v or nil end
@@ -133,13 +135,24 @@ function Snipes.Icon(id)
   return icon, true
 end
 
--- Panel rows for the current house: a Vendor header, vendor rows, a Materials header, one line per category. At most
--- `limit` rows; the material lines are kept whole and the vendor list gives way.
-function Snipes.Rows(house, limit)
+-- Panel rows for the current house: a Vendor header, vendor rows, a Materials header, then each category's icons on
+-- as many lines as `perLine` icons per line need (D-107), the label on the first line only. At most `limit` rows: the
+-- material lines are kept whole (a category that doesn't fit whole is left out, with the ones after it) and the vendor
+-- list gives way; with no room for a vendor row, the Vendor header goes too.
+function Snipes.Rows(house, limit, perLine)
   local M, Plan = ns.Plan.Money, ns.Plan
-  local vendor, mats = Snipes.Vendor(house), Snipes.Mats(house)
+  limit = limit or 20
+  perLine = (type(perLine) == "number" and perLine >= 1) and floor(perLine) or Snipes.PER_LINE
+  local vendor, all = Snipes.Vendor(house), Snipes.Mats(house)
   local rows, target = {}, Snipes.Target()
-  local room = (limit or 20) - (#mats > 0 and #mats + 1 or 0) - (#vendor > 0 and 1 or 0)
+  local mats, matRows = {}, 0
+  for _, m in ipairs(all) do
+    local n = math.ceil(#m.ids / perLine)
+    if 1 + matRows + n > limit then break end -- the Materials header and every line of this category
+    mats[#mats + 1], matRows = m, matRows + n
+  end
+  local room = limit - (#mats > 0 and matRows + 1 or 0) - 1 -- vendor rows after the Vendor header
+  if room < 1 then vendor = {} end
   if #vendor > 0 then
     rows[#rows + 1] = { label = true, name = L["Vendor profit"] }
     for i = 1, math.min(#vendor, math.max(room, 0)) do
@@ -161,9 +174,15 @@ function Snipes.Rows(house, limit)
     rows[#rows + 1] = { label = true, name = L["Materials"] }
     for _, m in ipairs(mats) do
       local cat = m.cat:sub(1, 1):upper() .. m.cat:sub(2)
-      local ids = {}
-      for _, id in ipairs(m.ids) do ids[#ids + 1] = { id = id, icon = (Snipes.Icon(id)), selected = target == id } end
-      rows[#rows + 1] = { mats = ids, signalRaw = true, signal = "|cffffd200" .. L[cat] .. "|r", name = "" }
+      local ids
+      for k, id in ipairs(m.ids) do
+        if (k - 1) % perLine == 0 then
+          ids = {}
+          rows[#rows + 1] = { mats = ids, signalRaw = true, name = "", cat = m.cat,
+            signal = k == 1 and ("|cffffd200" .. L[cat] .. "|r") or "" }
+        end
+        ids[#ids + 1] = { id = id, icon = (Snipes.Icon(id)), selected = target == id }
+      end
     end
   end
   return rows
@@ -178,9 +197,32 @@ function Snipes.StatusText()
   return line .. " · " .. L["click an item to make it the snipe target; the snipe key then refreshes"]
 end
 
--- Tooltip for a material button: the name, and the snipe wall if the live book for it is already loaded.
+-- D-107: the item level, from the client's cache only (nothing is requested for it): C_Item.GetDetailedItemLevelInfo,
+-- else C_Item.GetItemInfo's 4th return. nil when the item isn't cached or reads no positive level.
+function Snipes.ItemLevel(id)
+  local I = C_Item
+  if not (I and PosInt(id)) then return nil end
+  if I.IsItemDataCachedByID then
+    local ok, cached = pcall(I.IsItemDataCachedByID, id)
+    if not (ok and cached) then return nil end
+  end
+  if I.GetDetailedItemLevelInfo then
+    local ok, lvl = pcall(I.GetDetailedItemLevelInfo, id)
+    if ok and PosInt(lvl) then return lvl end
+  end
+  if I.GetItemInfo then
+    local ok, _, _, _, lvl = pcall(I.GetItemInfo, id)
+    if ok and PosInt(lvl) then return lvl end
+  end
+  return nil
+end
+
+-- Tooltip for a material button: the name, the item level (cached), and the snipe wall if the live book for it is
+-- already loaded.
 function Snipes.Tooltip(tip, id)
   tip:AddLine(C_Item.GetItemNameByID(id) or ("item " .. id))
+  local lvl = Snipes.ItemLevel(id)
+  if lvl then tip:AddLine(format(L["item level %d"], lvl)) end
   local wall = ns.Keys and ns.Keys.KnownWall and ns.Keys.KnownWall(id)
   if wall then tip:AddLine(format(L["wall %s"], ns.Plan.Money(wall))) end
 end

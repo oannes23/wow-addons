@@ -765,9 +765,10 @@ def test_snipes_tooltip_wall_only_when_known():
     rt, ns, g = snboot()
     herb = prow(ns)[5]
     herb.icons[1].scripts.OnEnter(herb.icons[1])                                                 # 3357 has a loaded book (keys mock)
-    assert strip(g.tipLines[1]) == "Liferoot" and strip(g.tipLines[2]) == "wall 50s", list(g.tipLines.values())
+    tl = [strip(x) for x in g.tipLines.values()]
+    assert tl[0] == "Liferoot" and tl[-1] == "wall 50s", tl                                      # D-107: item level between
     herb.icons[2].scripts.OnEnter(herb.icons[2])                                                 # 8153: no book loaded
-    assert list(g.tipLines.values()) == ["item 8153"] or len(list(g.tipLines.values())) == 1
+    assert not any("wall" in strip(x) for x in g.tipLines.values()), list(g.tipLines.values())
     herb.icons[2].scripts.OnLeave(herb.icons[2])
 
 
@@ -813,7 +814,95 @@ def test_snipes_caps_and_row_budget():
     rows = prow(ns)
     assert len(rows) == 20, len(rows)                                                           # the panel's 20 rows
     assert len([r for r in rows if r.icons[1].shown]) == 4                                      # all four material lines kept whole
-    assert all(len([b for b in r.icons.values() if b.shown]) == 10 for r in rows if r.icons[1].shown)
+    assert all(len([b for b in r.icons.values() if b.shown]) == 12 for r in rows if r.icons[1].shown)  # D-107: no cap at 10
+
+
+# ---- D-107 snipe materials, every tier ----------------------------------------------------------------------------
+def mats_fixture(rt, ns, sizes, vendor=40):
+    rt.execute("""local ns, vendor, sizes = ...
+      local v, m = {}, {}
+      for i = 1, vendor do v[i] = { id = 1000 + i, vendor = 100 } end
+      for c = 1, #sizes do
+        local ids = {}
+        for i = 1, sizes[c] do ids[i] = c * 1000 + 50000 + i end
+        m[c] = { cat = "c" .. c, ids = ids }
+      end
+      ns.SNIPES = { generated = "2026-11-09T06:00:00Z", vendor = { [114] = v }, mats = { [114] = m } }""",
+               ns, vendor, rt.eval("{%s}" % ", ".join(str(s) for s in sizes)))
+
+
+def icons_shown(r):
+    return [b.itemID for b in r.icons.values() if b.shown]
+
+
+def test_d107_forty_ids_kept_in_order():
+    rt, ns, g = snboot()
+    assert ns.Snipes.MAX_MATS == 40 and ns.Panel.ICONS_PER_LINE == 20
+    mats_fixture(rt, ns, [45])
+    m = list(ns.Snipes.Mats(114).values())
+    ids = list(m[0].ids.values())
+    assert len(ids) == 40 and ids == [51000 + i for i in range(1, 41)], ids                 # file order (by item level), cap 40
+
+
+def test_d107_wraps_label_on_first_line_only():
+    rt, ns, g = snboot()
+    mats_fixture(rt, ns, [40, 7, 21], vendor=2)
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    mat = [r for r in rows if icons_shown(r)]
+    assert [len(icons_shown(r)) for r in mat] == [20, 20, 7, 20, 1], [len(icons_shown(r)) for r in mat]
+    assert [strip(r.signal.text) for r in mat] == ["C1", "", "C2", "C3", ""], [strip(r.signal.text) for r in mat]
+    assert icons_shown(mat[1])[0] == 51021 and icons_shown(mat[4]) == [53021]                 # wrapped in order
+    assert len(rows) == 1 + 2 + 1 + 5                                                           # vendor header + 2, materials header + 5
+    # the pure builder: another width's count per line
+    r = list(ns.Snipes.Rows(114, 20, 8).values())
+    lines = [x for x in r if x.mats]
+    assert [len(list(x.mats.values())) for x in lines] == [8, 8, 8, 8, 8, 7, 8, 8, 5]
+    # a wrapped icon is clickable like the first line's
+    mat[1].icons[1].scripts.OnClick()
+    assert ns.Keys.snipe.id == 51021 and prow(ns)[[i for i, x in enumerate(prow(ns)) if icons_shown(x)][1]].icons[1].hl.shown
+
+
+def test_d107_row_budget_vendor_gives_way():
+    rt, ns, g = snboot()
+    mats_fixture(rt, ns, [40, 40, 40, 40, 40, 40], vendor=40)                                    # 12 material lines
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    assert len(rows) == 20, len(rows)
+    mat = [r for r in rows if icons_shown(r)]
+    assert len(mat) == 12 and all(len(icons_shown(r)) == 20 for r in mat)                       # every line whole
+    assert strip(rows[0].name.text) == "Vendor profit" and len(rows) - len(mat) - 2 == 6         # 6 vendor rows left
+    # 10 categories of 40 = 20 lines: more than the panel. Whole categories that fit (9 = 18 lines + header); no vendor rows
+    mats_fixture(rt, ns, [40] * 10, vendor=40)
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    assert len(rows) == 19 and strip(rows[0].name.text) == "Materials", [strip(r.name.text) for r in rows[:2]]
+    mat = [r for r in rows if icons_shown(r)]
+    assert len(mat) == 18 and [strip(r.signal.text) for r in mat][::2] == ["C%d" % i for i in range(1, 10)]
+    # exactly one vendor row of room: header + 1 row
+    mats_fixture(rt, ns, [40] * 8 + [20], vendor=40)                                             # 17 lines + header = 18
+    ns.Panel.Refresh()
+    rows = prow(ns)
+    assert len(rows) == 20 and strip(rows[0].name.text) == "Vendor profit" and rows[1].snipeID == 1001
+
+
+def test_d107_tooltip_item_level_from_cache_only():
+    rt, ns, g = snboot()
+    rt.execute("""
+      CACHED, DLVL, asked = { [3357] = true }, { [3357] = 41 }, {}
+      C_Item.IsItemDataCachedByID = function(id) return CACHED[id] == true end
+      C_Item.GetDetailedItemLevelInfo = function(id) asked[#asked + 1] = id return DLVL[id], false, DLVL[id] end
+    """)
+    herb = prow(ns)[5]
+    herb.icons[1].scripts.OnEnter(herb.icons[1])
+    assert [strip(x) for x in g.tipLines.values()] == ["Liferoot", "item level 41", "wall 50s"], list(g.tipLines.values())
+    n = len(list(g.loadReq.values()))
+    herb.icons[2].scripts.OnEnter(herb.icons[2])                                                 # 8153: not cached
+    assert not any("item level" in strip(x) for x in g.tipLines.values())
+    assert list(g.asked.values()) == [3357] and len(list(g.loadReq.values())) == n               # nothing asked or loaded
+    rt.execute("DLVL[3357] = nil")                                                               # detailed API empty: GetItemInfo's 4th
+    herb.icons[1].scripts.OnEnter(herb.icons[1])
+    assert "item level 1" in [strip(x) for x in g.tipLines.values()]
 
 
 def test_snipes_on_a_play_character_and_no_ah_source():
@@ -835,7 +924,7 @@ def test_no_forbidden_calls_in_new_files():
                 f"{name}:{n}: {code.strip()}"
     assert "ReloadUI" in (ROOT / "Sync.lua").read_text()
     toc = (ROOT / "Wuwei_Forever.toc").read_text()
-    assert re.search(r"## Version: 0\.2[1234]\.\d+", toc), "the 0.21-0.24 line ships these files"
+    assert re.search(r"## Version: 0\.2[1-5]\.\d+", toc), "the 0.21-0.25 line ships these files"
 
 
 def main():

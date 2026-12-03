@@ -10,6 +10,9 @@ local GetTime, floor, format, ipairs, pcall = GetTime, math.floor, string.format
 local MAX_ROWS = 20
 local ROW_H = 20
 local WIDTH = 600
+-- D-094/D-107 material icons: 22 px buttons every 26 px from x 64 of a row (WIDTH - 16 wide): 20 per line at 600.
+local ICON_X, ICON_STEP, ICON_SIZE = 64, 26, 22
+local ICONS_PER_LINE = math.floor((WIDTH - 16 - ICON_X - ICON_SIZE) / ICON_STEP) + 1
 
 -- Client-side search throttle. Blizzard allows 100 SendSearchQuery calls/min and its own AH UI shares the quota,
 -- so we stop at 90. Sliding window of timestamps.
@@ -59,6 +62,7 @@ local function ItemName(id)
 end
 
 Panel.MAX_ROWS = MAX_ROWS
+Panel.ICONS_PER_LINE = ICONS_PER_LINE
 Panel.ItemName = ItemName
 Panel.MODES = { "steals", "markets", "plays", "shop", "snipes" }
 local MODE_LABEL = { steals = L["Steals"], markets = L["Markets"], plays = L["Plays"], shop = L["Shop"], snipes = L["Snipes"] }
@@ -141,7 +145,7 @@ end
 function Panel.BuildRows(house, mode)
   mode = mode or Panel.Mode()
   if mode == "steals" then return Panel.StealRows(MAX_ROWS) end
-  if mode == "snipes" then return ns.Snipes.Rows(house, MAX_ROWS) end -- D-094
+  if mode == "snipes" then return ns.Snipes.Rows(house, MAX_ROWS, ICONS_PER_LINE) end -- D-094, D-107
   if mode == "markets" or mode == "shop" then
     local rows
     if mode == "shop" then rows = ns.Shop and ns.Shop.Rows(house, MAX_ROWS) or {} -- Athanor's list (D-062)
@@ -276,16 +280,16 @@ local function MakeRow(parent, i)
     if not row.itemID then return end
     if row.steal then Panel.Search(row.itemID, row.steal.key, row.steal.price) else Panel.Search(row.itemID, nil, row.price) end
   end)
-  -- D-094: highlight for the current snipe target, and up to ten icon buttons for a material line
+  -- D-094: highlight for the current snipe target, and the icon buttons of a material line (D-107: a line's worth)
   row.hl = row:CreateTexture(nil, "BACKGROUND")
   row.hl:SetAllPoints()
   row.hl:SetColorTexture(1, 0.82, 0, 0.18)
   row.hl:Hide()
   row.icons = {}
-  for k = 1, ns.Snipes.MAX_MATS do
+  for k = 1, ICONS_PER_LINE do
     local b = CreateFrame("Button", nil, row)
-    b:SetSize(22, 22)
-    b:SetPoint("LEFT", row, "LEFT", 64 + (k - 1) * 26, 0)
+    b:SetSize(ICON_SIZE, ICON_SIZE)
+    b:SetPoint("LEFT", row, "LEFT", ICON_X + (k - 1) * ICON_STEP, 0)
     b.icon = b:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
     b.hl = b:CreateTexture(nil, "OVERLAY") -- the target's border (a gold frame behind the icon)

@@ -591,7 +591,7 @@ def test_source_writes_and_sends():
     assert toc.index("Sellers.lua") > max(toc.index(f) for f in ("MailLog.lua", "House.lua", "Panel.lua", "Steals.lua",
                                                                    "Wanted.lua", "Carry.lua", "Data/Carry.lua"))
     assert toc.index("Sellers.lua") < toc.index("Core.lua")
-    assert re.search(r"^## Version: 0\.24\.0$", (ROOT / "Wuwei_Forever.toc").read_text(), re.M)
+    assert re.search(r"^## Version: 0\.2[45]\.\d+$", (ROOT / "Wuwei_Forever.toc").read_text(), re.M)
     assert re.search(r"^## 0\.24\.0", (ROOT / "CHANGELOG.md").read_text(), re.M)
 
 

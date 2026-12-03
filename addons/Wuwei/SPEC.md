@@ -90,6 +90,8 @@ Existing addons (survey, 2026-11-09) cover scanning, posting and ledgers well: T
 | Own name for the role map (D-104) | `UnitName("player") -> unitName, unitServer` | SecretWhenUnitNameIdentityRestricted; SecretArguments=AllowedWhenTainted | ✓ (secret-guarded) | On Forever the 2nd return is the surname (reference/forever-vs-mainline.md). A secret or empty read records nothing and retries at the next login. Stored only in `WuweiDB.names[GUID]`, never in the ledger, never read by the pipeline |
 | Mail sent (D-104) | `hooksecurefunc("SendMail", fn(recipient, subject, body))` (legacy global; Blizzard's insecure MailFrame.lua:1278 calls it); `GetSendMailMoney()`, `GetSendMailCOD()`, `GetSendMailPrice()`, `HasSendMailItem(i)`, `GetSendMailItem(i) -> name, itemID, texture, count, quality` (MailFrame.lua:1297), `ATTACHMENTS_MAX_SEND` (12, MailFrame.lua:4); events `MAIL_SEND_SUCCESS`, `MAIL_FAILED(itemID?)`, `SECURE_TRANSFER_CANCEL` | legacy globals: not in the generated docs (`exists`: in_GlobalAPI), flags unknown (P-009); events SynchronousEvent | ✓ (post-hook, pcall, type and secret checks) | Post-hook only: Wuwei never calls `SendMail` or `C_SecureTransfer.SendMail` (HasRestrictions). Money to a "stranger" goes through Blizzard's secure-transfer confirm before the server sends (Blizzard_SecureTransferUI.lua:131), so the context waits up to `MailLog.SEND_TIMEOUT` for `MAIL_SEND_SUCCESS` |
 | Mail money taken (D-104) | `hooksecurefunc("TakeInboxMoney", fn(i))`, `hooksecurefunc("AutoLootMailItem", fn(i))` (MailFrame.lua:1650 Open All, :478 shift-click); `GetInboxHeaderInfo(i) -> ..., sender (3), subject (4), money (5), COD (6), ..., wasReturned (10), textCreated (11), canReply (12), isGM (13)`; `GetInboxInvoiceInfo(i)`; `PLAYER_MONEY` | legacy globals, flags unknown (P-009) | ✓ (pcall, type and secret checks) | The header is read in the hook, before the server answers; the row is written only when `GetMoney()` rises by exactly that mail's money (a take that never lands writes nothing). Never `C_SecureTransfer.TakeMailMoney` (HasRestrictions) |
+| Wanted sets: clock (D-106) | `GetServerTime() -> time` | none | ✓ | Holiday windows and the set catalog's `from`/`to` are unix seconds on this clock; shown as UTC days (`date("!%m-%d")`) |
+| Snipe material item level (D-107) | `C_Item.IsItemDataCachedByID(itemInfo) -> isCached`; `C_Item.GetDetailedItemLevelInfo(itemInfo) -> actualItemLevel, previewLevel, sparseItemLevel`; `C_Item.GetItemInfo(itemInfo)` return 4 `itemLevel` | SecretArguments=AllowedWhenUntainted; none on returns; the last two MayReturnNothing (build 1.60.1.71091) | ✓ | Cache only: nothing is read unless `IsItemDataCachedByID` says so, so a tooltip never asks the server; no level, no line |
 Nothing here needs to branch on combat or unit secrets. Viable. Steals rows re-verified against build 1.60.1.70862 (the mirror's current build); none of them is HasRestrictions.
 
 ## Forever-specific considerations
@@ -558,6 +560,14 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
     - If the calendar dump goes stale, holiday windows go stale. The pipeline uses the last dump; a re-dump in game refreshes it.
     - A wrong lead time buys too early or too late. Lead and tail are per set in the private catalog, so tune them there.
     - Turning a set off hides its WANTED rows but not the items' CARRY lines.
+  - **Built in 0.25.0 (unreleased; `Wanted.lua`, `Core.lua`, `Steals.lua`, `Sellers.lua`; harness `wuwei_d106_test.py`; checklist 100-101).** Interpretations made while building:
+    - Set ids and tags are compared lower-cased; the first of a duplicate id wins; a catalog set named `other` is dropped (the name is the implicit set's).
+    - `default` is type-checked and kept, but not used: `auto` follows `kind`, as above.
+    - A holiday's Auto also reads `ended <date>` after its window and `off, no window` when it has no readable `from`/`to` (both off).
+    - `other` is always on, so it has no Orrery option, and `/wuwei sets other off` is refused. A data file with no catalog adds no Orrery header.
+    - `/wuwei wanted` still lists a line of an inactive set, marked `set off` (as D-103 marks `ended` lines); the tooltip says the same. It is not looked for.
+    - The Auto value's label is refreshed each time the menu reads the option, not only at registration, so a window that opens or closes shows without a `/reload`. The set labels and item counts stay as registered.
+    - The status suffix reads `sets: none` when every catalog set is off. It is absent in All mode and when the data has no catalog.
 - D-107 (2026-12-02, owner: "Expand the snipes buttons to include every level of each material sorted by level - so linen cloth, wool cloth, silk cloth, mageweave cloth, rune cloth, etc all for the Cloth listings. A lot of the time the value in sniping is not profit but cheaper profession training."): **Snipe materials: every tier, by level.**
   - The pipeline's `mats` lists (D-094 contract unchanged) now carry every commodity of the category traded at that house in the last 28 days. They are ordered by item level, then by id, at most 40 per category (analysis ADR 0008). This replaces the old top 10 by sales.
   - Wuwei: `Snipes.MAX_MATS` goes from 10 to 40. A category line wraps its icons onto as many lines as the panel width needs; the label sits on the first line only. Rows still count against the panel's 20, and the vendor list gives way first, as in D-094.
@@ -565,6 +575,12 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
   - **What breaks:**
     - Large categories (cooking, herbs) take several lines and push the vendor list off the panel.
     - If that matters in play, the fallbacks are a category filter, or a per-category collapse, remembered in `WuweiDB`.
+  - **Built in 0.25.0 (unreleased; `Snipes.lua`, `Panel.lua`; harness `wuwei_loop_test.py`; checklist 102).**
+    - 20 icons fit a line at the panel's 600 px (`Panel.ICONS_PER_LINE`, from the width), so 40 ids take 2 lines.
+    - When the material lines alone pass the 20 rows, whole categories are kept in file order until the next one doesn't fit. The rest are left out, and so is the Vendor section.
+    - The Vendor header is dropped when no vendor row fits under it.
+    - The item level is read only when `C_Item.IsItemDataCachedByID` is true: `GetDetailedItemLevelInfo` first, then `GetItemInfo` return 4. An uncached item gets no line and no load request.
+    - Wrapped lines are 22 px icons in 20 px rows, so neighbouring lines overlap by 2 px.
 
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
@@ -743,3 +759,17 @@ Open [TODO-INGAME] from the keyboard flow: whether the third `unitPrice` argumen
     - After the sweep, note whether the browse list needs a fresh search.
     - A swept weapon or armor piece gets rows (if not, the item-level key is wrong).
     - `/reload`: the import log shows `sellers (Wuwei D-105)` with the rows and distinct sellers. After the next export, the next login's `/wuwei sellers` shows fewer rows (pruned through the import).
+100. **Wanted sets (D-106) [TODO-INGAME].** After an export that ships `ns.WANTED.sets`, `/reload` and run `/wuwei sets`. Expect one line per set: `id: active|inactive · auto (until 12-10) · N items · Label`, then `other: active · auto (always on) · N items`. A holiday inside its window reads `until <date>`, one ahead of it `from <date>`, a manual set `auto (off)`.
+    - `/wuwei sets <a manual set> on`: its line reads `active · on (your choice)`. `/wuwei wanted` shows its lines with prices, where they read `set off` before.
+    - `/wuwei sets <a holiday> off` during its window: its WANTED rows stop after the next scan. Its items' CARRY lines, if any, stay.
+    - `/wuwei sets <id> auto` restores Auto. `/wuwei sets other off` is refused.
+    - In the Orrery menu, Wuwei has a `Wanted sets` header with one `Label (N items)` entry per set. Each opens Auto (state now) / On / Off, and the radio follows the slash.
+    - `/dump WuweiDB.wantedSets` holds only the ids you changed. No other saved key changed; no action bar, binding or CVar was touched.
+101. **Sets in the scan (D-106) [TODO-INGAME].** Steals tab, `Mode: Wanted`: the status line ends `· sets: <active ids>`. Turn a set off: the ids update and `N looked for here` drops by that set's lines at this house. In `Mode: All` the suffix is gone. With an export that has no `sets` (or before the pipeline ships one), every line is looked for, as in 0.24.
+102. **Snipe materials, every tier (D-107) [TODO-INGAME].** After an export with the new `mats` lists, open the Snipes tab:
+    - A category with more than 20 ids wraps onto a second line, and the label shows on the first line only.
+    - Icons run in item-level order (cloth from Linen up).
+    - The material lines are whole, and the vendor list is shorter by that many rows. Note whether a large house pushes it off entirely.
+    - Hover an icon you've seen before (cached): the tooltip adds `item level N`. A never-seen item shows no level and no error.
+    - Click a second-line icon: it becomes the snipe target and its border highlights.
+    - Note whether the 2 px overlap between wrapped lines looks wrong.

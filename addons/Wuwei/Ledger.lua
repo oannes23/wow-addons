@@ -853,6 +853,24 @@ function Ledger.Repair3()
   return n
 end
 
+-- One-time (D-108): mail rows written before 0.25.0 logged GetSendMailPrice, which includes the gold attached, as
+-- postage. Postage is 30c per attachment (30c for a bare letter), so a row whose postage is at least its money plus
+-- 30c carries the money in it; take it out. Returns the number of rows repaired.
+function Ledger.Repair4()
+  local db = ns.db
+  if not db or (db.ledgerRepair or 0) >= 4 then return 0 end
+  local n = 0
+  for _, e in ipairs(db.ledger or {}) do
+    local m, p = e.money, e.postage
+    if e.kind == "mail" and type(m) == "number" and m > 0 and type(p) == "number" and p >= m + 30 then
+      e.postage, e.repaired, n = p - m, true, n + 1
+    end
+  end
+  db.ledgerRepair = 4
+  cache = nil
+  return n
+end
+
 function Ledger.Init()
   local db = ns.db
   db.ledger = db.ledger or {}
@@ -861,6 +879,7 @@ function Ledger.Init()
   Ledger.Repair()
   Ledger.Repair2()
   Ledger.Repair3()
+  Ledger.Repair4()
   pcall(Ledger.Settle) -- D-054: settles guesses made before their invoice was read (and before 0.6.1)
   if Ledger.events then return end
   local ev = CreateFrame("Frame")

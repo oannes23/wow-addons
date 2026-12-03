@@ -153,3 +153,7 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Also: a read at the first `PLAYER_ENTERING_WORLD` may run before the bags load; schedule it instead.
 - Rule: never snapshot player state at `PLAYER_LOGOUT`: the SavedVariables keep the last in-play read anyway. Read on change events (debounced) and schedule the login read. If a snapshot must survive a teardown, treat an all-empty read as "unreadable" and keep the previous value.
 
+## P-027 · GetSendMailPrice() includes the gold attached (2026-12-03)
+- Symptom: Wuwei 0.23-0.24 logged a 150 g letter between the bank alts as 150 g + 1s80c of postage; the pipeline's money report showed 150 g of postage and a +131 g cash gap [INGAME 2026-12-03].
+- Cause: `GetSendMailPrice()` is the letter's whole cost, postage (30c per attachment, 30c bare) plus `GetSendMailMoney()`. Blizzard's MailFrame compares it with `GetMoney()` and shows it as the cost of sending [SRC Blizzard_MailFrame/MailFrame.lua, forever branch].
+- Rule: postage = `GetSendMailPrice() - GetSendMailMoney()`. Don't read the price as postage.

@@ -144,10 +144,15 @@ function MailLog.OnSend(recipient)
   if not ns.db then return end
   local okm, money = Call(GetSendMailMoney)
   local okc, cod = Call(GetSendMailCOD)
-  local okp, postage = Call(GetSendMailPrice)
+  local okp, price = Call(GetSendMailPrice)
   local attach, units = Attachments()
-  pendingSend = { at = GetTime(), money = okm and Num(money) or 0, cod = okc and Num(cod) or 0,
-    postage = okp and Num(postage) or nil, attach = attach, units = units, toRole = MailLog.RoleOf(recipient) }
+  money = okm and Num(money) or 0
+  -- D-108: GetSendMailPrice is the letter's whole cost, postage plus the gold attached (Blizzard's MailFrame checks it
+  -- against GetMoney); the postage is the difference.
+  local postage = okp and Num(price) or nil
+  if postage then postage = math.max(0, postage - money) end
+  pendingSend = { at = GetTime(), money = money, cod = okc and Num(cod) or 0,
+    postage = postage, attach = attach, units = units, toRole = MailLog.RoleOf(recipient) }
 end
 
 function MailLog.OnSendSuccess()

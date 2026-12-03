@@ -581,6 +581,12 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
     - The Vendor header is dropped when no vendor row fits under it.
     - The item level is read only when `C_Item.IsItemDataCachedByID` is true: `GetDetailedItemLevelInfo` first, then `GetItemInfo` return 4. An uncached item gets no line and no load request.
     - Wrapped lines are 22 px icons in 20 px rows, so neighbouring lines overlap by 2 px.
+- D-108 (2026-12-03, owner: "in order to keep buying in Org and selling in BW I need to keep passing the gold back to Org"): **Mail postage excludes the gold attached.**
+  - Found: the pipeline counted one 150 g letter from the Blackwater alt to the Horde alt as 150 g of postage. `GetSendMailPrice()` returns the letter's whole cost, postage plus the gold attached (Blizzard's MailFrame compares it with `GetMoney()`). D-104 logged it as postage [SRC MailFrame.lua; INGAME 2026-12-03: money 1500000, logged postage 1500180].
+  - Fix: `MailLog.OnSend` records postage = max(0, price - money).
+  - `Ledger.Repair4` (one-time, `ledgerRepair` 4) repairs older rows: a `mail` row whose postage is at least its money + 30c has the money taken out and is marked `repaired`. Postage is 30c per attachment (30c bare), so a correct row only passes that test when it attaches under ~3s of gold. The pipeline applies the same rule on import (`money.letter_postage`).
+  - Player state written: none new (ledger rows only).
+  - **What breaks:** if Forever changes the postage price per attachment, the repair test still holds for normal gold amounts. The rule only misfires on letters carrying a few copper.
 
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
@@ -773,3 +779,5 @@ Open [TODO-INGAME] from the keyboard flow: whether the third `unitPrice` argumen
     - Hover an icon you've seen before (cached): the tooltip adds `item level N`. A never-seen item shows no level and no error.
     - Click a second-line icon: it becomes the snipe target and its border highlights.
     - Note whether the 2 px overlap between wrapped lines looks wrong.
+103. **Mail postage (D-108) [TODO-INGAME].** Mail gold from one bank alt to the other with one item attached, then run `/wuwei ledger`: postage grows by the stamp (30c per item), not by the gold, and "between bank alts sent" grows by the gold. After the first `/reload` on 0.25.0, the 12-03 150 g letter reads as 1s80c of postage.
+

@@ -143,8 +143,8 @@ def test_send_success_writes_one_row_without_names():
     rt, ns, g = boot(house=117)
     g.fire("PLAYER_ENTERING_WORLD")
     n0 = len(ns.db.ledger)
-    send(rt, g, "Tokenone Placeholder", money=1000000, price=30)               # gold to ... this name is our own row
-    send(rt, g, "Tokentwo Placeholder", money=1500000, price=30)               # a newer send replaces the pending one
+    send(rt, g, "Tokenone Placeholder", money=1000000, price=1000030)          # gold to ... this name is our own row
+    send(rt, g, "Tokentwo Placeholder", money=1500000, price=1500030)          # price = postage + gold (D-108)
     assert len(ns.db.ledger) == n0                                             # nothing until the server says sent
     g.fire("MAIL_SEND_SUCCESS")
     e = last(ns)
@@ -268,9 +268,9 @@ def test_ledger_mail_line_and_cash_unchanged():
     rt, ns, g = boot()
     ns.Ledger.SetEpoch(1500000, g.server - 10)
     before = ns.Ledger.PnL().epoch.cash
-    send(rt, g, ALT_BW, money=400000, price=30)                                # to the other bank alt
+    send(rt, g, ALT_BW, money=400000, price=400030)                            # to the other bank alt
     g.fire("MAIL_SEND_SUCCESS")
-    send(rt, g, MAIN, money=1000, price=30)                                    # to a main: leaves the bank book
+    send(rt, g, MAIN, money=1000, price=1030)                                  # to a main: leaves the bank book
     g.fire("MAIL_SEND_SUCCESS")
     inbox(rt, '{ sender = "%s", money = 250000 }' % ALT_BW, '{ sender = "%s", money = 50000 }' % MAIN)
     g.TakeInboxMoney(1)
@@ -305,6 +305,25 @@ def test_source_never_calls_mail_actions():
     assert writes <= {"names"}, writes
 
 
+def test_d108_postage_excludes_attached_gold_and_old_rows_are_repaired():
+    rt, ns, g = boot(house=117)
+    g.fire("PLAYER_ENTERING_WORLD")
+    send(rt, g, "Tokentwo Placeholder", money=1500000, price=1500180, items={1: (2772, 6)})
+    g.fire("MAIL_SEND_SUCCESS")
+    assert last(ns).money == 1500000 and last(ns).postage == 180
+    # Rows logged before 0.25.0 carried the gold in postage; Repair4 takes it out once
+    old = rt.eval("{ kind = 'mail', money = 1500000, postage = 1500180, ts = 1 }")
+    plain = rt.eval("{ kind = 'mail', money = 0, postage = 30, ts = 2 }")
+    tiny = rt.eval("{ kind = 'mail', money = 10, postage = 30, ts = 3 }")      # already right: under money + 30c
+    add = rt.eval("function(ns, e) table.insert(ns.db.ledger, e) end")
+    for e in (old, plain, tiny):
+        add(ns, e)
+    ns.db.ledgerRepair = 3
+    assert ns.Ledger.Repair4() == 1
+    assert old.postage == 180 and old.repaired and plain.postage == 30 and tiny.postage == 30
+    assert ns.Ledger.Repair4() == 0                                            # one-time
+
+
 def main():
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
@@ -315,3 +334,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

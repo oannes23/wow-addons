@@ -65,7 +65,11 @@ end
 -- Bags: the first shown bag is anchored BOTTOMRIGHT at (1900, 100) by Blizzard.
 Bag1 = win() Bag1.shown = true
 BAGS = { Bag1 }
-ContainerFrameSettingsManager = { GetBagsShown = function(self) return BAGS end }
+-- P-029: GetBagsShown fills a lazy cache; addon code must never call it (it would create the cache tainted).
+GETBAGS_CALLS = 0
+ContainerFrameSettingsManager = { GetBagsShown = function(self) GETBAGS_CALLS = GETBAGS_CALLS + 1
+  self.bagsShown = BAGS return BAGS end }
+ContainerFrameContainer = { ContainerFrames = BAGS }
 function UpdateContainerFrameAnchors() Bag1:ClearAllPoints() Bag1:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", 1900, 100) end
 CURSOR = { 0, 0 }
 function GetCursorPosition() return CURSOR[1], CURSOR[2] end
@@ -190,6 +194,21 @@ def test_bags_move_as_a_column():
     assert (g.Bag1.right, g.Bag1.bottom) == (1900, 100)
 
 
+def test_bags_read_without_blizzard_lazy_getters():
+    # P-029: the first shown bag comes from the existing cache (rawget) or the frames, never from GetBagsShown()
+    rt, g, ns, _ = runtime()
+    slash(g, "unlock")
+    g.UpdateContainerFrameAnchors()
+    drag(g, ns.Frames.strips.bags, (10, 10), (-90, 60))
+    g.UpdateContainerFrameAnchors()
+    assert (g.Bag1.right, g.Bag1.bottom) == (1800, 150)
+    assert g.GETBAGS_CALLS == 0 and g.ContainerFrameSettingsManager.bagsShown is None   # cache never created by us
+    rt.execute("Bag2 = { IsShown = function() return true end } ContainerFrameSettingsManager.bagsShown = { Bag2 }")
+    assert rt.eval("function(ns) return ns.Frames.Frame('bags') == Bag2 end")(ns)   # an existing cache wins
+    rt.execute("ContainerFrameSettingsManager.bagsShown = nil Bag1.shown = false")
+    assert ns.Frames.Frame("bags") is None and g.GETBAGS_CALLS == 0                  # nothing shown: nothing to move
+
+
 def test_reset_list_and_orrery_rows():
     rt, g, ns, _ = runtime(sv="DriftDB = { pos = { CharacterFrame = { 1, 2 }, MerchantFrame = { 3, 4 } }, bags = { 5, 6 } }")
     before = len(g.printed)
@@ -215,6 +234,8 @@ def test_static_rules():
     assert len(g.named) == 0
     src = "\n".join(p.read_text() for p in ROOT.rglob("*.lua"))
     assert "UIPanelWindows[" not in src and "UIPanelLayout" not in src and "SetAttribute" not in src   # D-001
+    code = "\n".join(l.split("--", 1)[0] for l in src.splitlines())
+    assert "GetBagsShown" not in code and "EnumerateContainerFrames" not in code and "EnumerateBagFrames" not in code  # P-029
     assert set(dict(g.UIPanelWindows.items())) == {"CharacterFrame", "MerchantFrame", "CinematicFrame", "SpellBookFrame",
                                                    "GhostFrame"}
 

@@ -2,7 +2,7 @@
 local _, ns = ...
 local L = ns.L
 
-local pairs, ipairs, type, pcall, next = pairs, ipairs, type, pcall, next
+local pairs, ipairs, type, pcall, next, rawget = pairs, ipairs, type, pcall, next, rawget
 
 local F = { targets = {}, strips = {}, pending = {} }
 ns.Frames = F
@@ -12,14 +12,33 @@ F.EXCLUDE = { CinematicFrame = true, BarberShopFrame = true, PlayerChoiceFrame =
   SubscriptionInterstitialFrame = true, PerksProgramFrame = true, GameMenuFrame = true, PVPMatchScoreboard = true,
   PVPMatchResults = true }
 
+-- The shown bag frames, read only (P-029). Blizzard's ContainerFrameSettingsManager:GetBagsShown() and
+-- ContainerFrameUtil_EnumerateContainerFrames() fill caches lazily (ContainerFrame.lua:2615, 2367 [SRC]): called from
+-- addon code while a cache is empty, they would create it tainted, and Blizzard's secure bag and AH code reads it next
+-- (ADDON_ACTION_BLOCKED on posting or using items). So read the cache only if it already exists (rawget), and
+-- otherwise look at the frames themselves: the combined bag, then ContainerFrameContainer.ContainerFrames in order.
+function F.ShownBags()
+  local m = _G.ContainerFrameSettingsManager
+  local cached = type(m) == "table" and rawget(m, "bagsShown")
+  if type(cached) == "table" then return cached end
+  local out = {}
+  local combined = _G.ContainerFrameCombinedBags
+  if type(combined) == "table" and combined.IsShown and combined:IsShown() then out[1] = combined end
+  local c = _G.ContainerFrameContainer
+  local list = type(c) == "table" and rawget(c, "ContainerFrames")
+  if type(list) == "table" then
+    for i = 1, 32 do
+      local f = list[i]
+      if f == nil then break end
+      if f ~= combined and type(f) == "table" and f.IsShown and f:IsShown() then out[#out + 1] = f end
+    end
+  end
+  return out
+end
+
 -- The frame behind a target name: a named window, or the bag column's anchor (the first shown bag).
 function F.Frame(name)
-  if name == F.BAGS then
-    local m = _G.ContainerFrameSettingsManager
-    if type(m) ~= "table" or type(m.GetBagsShown) ~= "function" then return nil end
-    local ok, bags = pcall(m.GetBagsShown, m)
-    return ok and type(bags) == "table" and bags[1] or nil
-  end
+  if name == F.BAGS then return F.ShownBags()[1] end
   local f = _G[name]
   return type(f) == "table" and type(f.SetPoint) == "function" and f or nil
 end

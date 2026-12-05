@@ -60,6 +60,7 @@ Nothing Drift reads is combat, unit or aura data.
 - [ ] 3. Bags: drag the strip under the bags, then close and reopen them and add a bag. The column keeps its new place.
 - [ ] 4. Auction house (load-on-demand): moves and remembers like the others.
 - [ ] 5. In combat, open a moved window: no "action blocked" error. If it is protected it opens in Blizzard's place and moves when combat ends.
+- [ ] 6. **Bags and the AH without taint (D-005).** Move the bags, then open the AH, post an item, buy one, and use an item from the bags, several times across AH visits. No "Interface action failed because of an AddOn" / action-blocked message. Spot check after an AH visit: `/run print(issecurevariable(ContainerFrameSettingsManager, "bagsShown"))` prints `true`. If it ever fails, `/console taintLog 2`, reproduce, and send `Logs/taint.log`.
 
 ## Decisions
 - D-001 (2026-11-24): **Post-hooks, not panel-manager surgery.** Drift never writes `UIPanelWindows` or any
@@ -76,3 +77,9 @@ Nothing Drift reads is combat, unit or aura data.
 - D-004 (2026-11-24): **Excluded windows:** CinematicFrame, BarberShopFrame, PlayerChoiceFrame, EditModeManagerFrame,
   SubscriptionInterstitialFrame, PerksProgramFrame, GameMenuFrame, PVPMatchScoreboard, PVPMatchResults. These are
   full-screen, or modal with their own placement.
+- D-005 (2026-12-05, owner: "Drift ... causes issues sometimes where it says the UI won't allow this action, I just disable and do whatever I needed then re-enable"): **Read the bags without Blizzard's lazy getters (P-029).**
+  - **Cause [SRC; INFER until a taint log confirms]:** 0.1.0 found the bag column's anchor with `ContainerFrameSettingsManager:GetBagsShown()`. That function fills `self.bagsShown` lazily, and Blizzard clears the cache on every bag open and close (`MarkBagsShownDirty`, ContainerFrame.lua:807/832/1297/2564). Called from Drift's hooks while the cache was empty, it created the table tainted. `UpdateContainerFrameAnchors` (ContainerFrame.lua:1390) then read it, and the tainted execution reached restricted calls such as `C_AuctionHouse.PostItem` or `C_Container.UseContainerItem`. The AH opens every bag (`OpenAllBags`, Blizzard_AuctionHouseFrame.lua:402), which is why it happened at the auction house and only sometimes.
+  - **Fix:** `F.ShownBags()` reads the cache only if it already exists (`rawget`). Otherwise it reads the frames themselves: the combined bag, then `ContainerFrameContainer.ContainerFrames` in order. Drift calls no Blizzard function that fills a shared cache. The harness bans `GetBagsShown`, `EnumerateContainerFrames` and `EnumerateBagFrames` in Drift's code.
+  - Player state written: none new.
+  - **What breaks:** if Blizzard renames `ContainerFrameContainer.ContainerFrames`, the bag strip disappears (no error) until it is updated. Moving `AuctionHouseFrame` itself is unchanged, so if a taint log names another path, the fallback is to exclude the AH (D-004 list).
+

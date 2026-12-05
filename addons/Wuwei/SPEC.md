@@ -595,6 +595,17 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
   - Player state written: none new (`WuweiDB.sellers` only).
   - **What breaks:** a migrated row can differ from a fresh v2 sighting of the same auction by a few copper, so one auction can be recorded twice within the dedup window right after the upgrade. Sightings are counted per sighting, so the effect is cosmetic.
 
+- D-110 (2026-12-05, owner: "Sometimes the expanding downward suggested accept/reject lines cut over the backpack making it hard to see and add them"): **The Suggested frame keeps clear of the bags.**
+  - **Placement:** the frame tries its places in order and keeps the first that is fully on screen and overlaps no shown bag. Rectangles are compared in screen pixels (`GetRect` x `GetEffectiveScale`).
+    - At the AH with the panel shown: below the panel, above it, left of it, right of it.
+    - At the AH without the panel: under the AH frame's right corner, under its left edge, above it.
+    - At the mailbox: right of MailFrame, under it, left of it.
+    - If no place is clear, the first one is used (overlapping, as before). `frame.place` records which place won (0 = none clear).
+  - **Bags, read only (P-029):** Blizzard's lazily filled caches are never created by Wuwei. It reads `ContainerFrameSettingsManager.bagsShown` via `rawget` only if the cache exists; otherwise it reads the combined bag and `ContainerFrameContainer.ContainerFrames`.
+  - **Re-placing:** on `EventRegistry` `ContainerFrame.OpenBag`, `CloseBag`, `OpenAllBags` and `CloseAllBags`, deferred one frame (OpenBag fires from the bag's OnShow, before the bag column is anchored). Blizzard runs these callbacks through `securecallfunction`/`secureexecuterange` (CallbackRegistry.lua [SRC]), so no taint flows back.
+  - Player state written: none.
+  - **What breaks:** a bag window moved after it opened (dragged with Drift's strip) doesn't re-place the frame until the next refresh, bag open or AH event.
+
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
 
@@ -788,4 +799,5 @@ Open [TODO-INGAME] from the keyboard flow: whether the third `unitPrice` argumen
     - Note whether the 2 px overlap between wrapped lines looks wrong.
 103. **Mail postage (D-108) [TODO-INGAME].** Mail gold from one bank alt to the other with one item attached, then run `/wuwei ledger`: postage grows by the stamp (30c per item), not by the gold, and "between bank alts sent" grows by the gold. After the first `/reload` on 0.25.0, the 12-03 150 g letter reads as 1s80c of postage.
 104. **Seller units (D-109) [TODO-INGAME].** At an AH, search an item with a multi-quantity auction (several copies posted together; the row shows a quantity above 1) and note its price per unit. After the next import, that auction's sighting in `data/sellers/report.md` / profiles shows the same per-unit price, not price / quantity. On the first `/reload` on 0.25.0, a stored v1 table becomes `v = 2` (`/dump WuweiDB.sellers.v`).
+105. **Suggested frame and the bags (D-110) [TODO-INGAME].** With proposals showing at the AH, open the bags where the Suggested rows used to cover them (under the Wuwei panel). The frame moves above the panel, or beside it if that's blocked, and the bag slots stay clickable. Close the bags: on the next refresh the frame returns under the panel.
 

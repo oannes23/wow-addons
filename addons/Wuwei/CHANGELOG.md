@@ -6,6 +6,7 @@
 - A set that is off is left out of the wanted scan, the WANTED rows and the seller sweep. `/wuwei wanted` and the tooltip mark its lines `set off`. In Wanted mode, the Steals tab status line ends with the active sets.
 - **Snipe materials: every tier** (SPEC D-107). The Snipes tab now shows up to 40 materials per category, in item-level order (Linen to Runecloth for cloth), instead of the 10 best sellers. A long category wraps onto extra lines, with its name on the first. The vendor list makes room. Hovering an icon shows its item level when the game already has the item loaded.
 
+- **Fix: the Suggested list no longer covers your bags** (SPEC D-110). When the bags would be under it, the Accept/Reject list moves above the Wuwei panel (or beside it), and it moves again when bags open or close.
 - **Fix: seller sightings understated multi-quantity item asks** (SPEC D-109). When several copies were posted as one auction, the seller sweep stored the price divided by the quantity. The game's price is already per copy. Wuwei now stores it as given, and sightings already saved are corrected once at login. Found by our trading partner's Claude: thank you.
 - **Fix: gold mailed between characters was counted as postage** (SPEC D-108). The game's mail price includes the gold you attach, so a 150 g letter showed as 150 g of postage in `/wuwei ledger` and in the pipeline. Wuwei now records only the postage, and letters already logged are corrected once at login.
 

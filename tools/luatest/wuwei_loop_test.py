@@ -416,6 +416,48 @@ def test_mailbox_context_and_after_close():
     assert f.points[1][2].name == "UIParent"
 
 
+# ---- D-110 Suggested frame keeps clear of the bags ---------------------------------------------------------------
+PLACE_MOCK = """
+local f = WuweiSuggestFrame
+function f:GetEffectiveScale() return 1 end
+-- a place below its anchor (anchored to a BOTTOM* point) lands low on screen; any other place lands high
+function f:GetRect() local p = self.points[#self.points]
+  if p[3] == "BOTTOMLEFT" or p[3] == "BOTTOMRIGHT" then return 100, 100, 600, 128 end
+  return 100, 700, 600, 128 end
+UIParent.GetRect = function() return 0, 0, 1920, 1080 end
+UIParent.GetEffectiveScale = function() return 1 end
+BagLow = { IsShown = function() return true end, GetRect = function() return 300, 50, 400, 300 end,
+           GetEffectiveScale = function() return 1 end }
+GETBAGS = 0
+ContainerFrameSettingsManager = { GetBagsShown = function(self) GETBAGS = GETBAGS + 1 return {} end }
+ContainerFrameContainer = { ContainerFrames = {} }
+"""
+
+
+def test_d110_suggested_frame_moves_off_the_bags():
+    rt, ns, g = boot()
+    f = g.WuweiSuggestFrame
+    assert f.shown
+    rt.execute(PLACE_MOCK)
+    ns.Suggest.Refresh()
+    assert f.place == 1                                         # no bags open: the usual place
+    rt.execute("ContainerFrameContainer.ContainerFrames = { BagLow }")
+    ns.Suggest.Refresh()
+    assert f.place > 1 and f.points[1][3] not in ("BOTTOMLEFT", "BOTTOMRIGHT"), (f.place, list(f.points[1].values()))
+    assert g.GETBAGS == 0 and g.ContainerFrameSettingsManager.bagsShown is None   # P-029: never Blizzard's lazy getter
+    # an existing Blizzard cache is read as is (rawget), and a bag covering every place falls back to the first
+    rt.execute("""BagAll = { IsShown = function() return true end, GetRect = function() return 0, 0, 1920, 1080 end,
+                  GetEffectiveScale = function() return 1 end }
+                  ContainerFrameSettingsManager.bagsShown = { BagAll }""")
+    ns.Suggest.Refresh()
+    assert f.place == 0 and f.points[1][3] in ("BOTTOMLEFT", "BOTTOMRIGHT")
+    # a bag opening re-places the frame (EventRegistry callback, deferred a frame) when the registry supports it
+    src = (p1.ROOT / "Suggest.lua").read_text()
+    assert '"ContainerFrame.OpenBag"' in src and "C_Timer.After(0" in src
+    code = "\n".join(l.split("--", 1)[0] for l in src.splitlines())
+    assert "GetBagsShown" not in code and "EnumerateContainerFrames" not in code
+
+
 # ---- D-092 snipe telemetry and gauge ------------------------------------------------------------------------------
 def sboot(role=None):
     rt, ns, g = boot(role=role)

@@ -5,7 +5,7 @@
 local _, ns = ...
 local L = ns.L
 
-local ipairs, format = ipairs, string.format
+local ipairs, format, type, pcall, rawget = ipairs, string.format, type, pcall, rawget
 
 local Suggest = {}
 ns.Suggest = Suggest
@@ -64,14 +64,92 @@ function Suggest.Decide(entry, accept)
   return ok
 end
 
-local function Anchor(f)
-  f:ClearAllPoints()
-  local panel = ns.Panel and ns.Panel.frame
-  if ctx == "ah" and panel and panel:IsShown() then f:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 0, -4)
-  elseif ctx == "ah" and _G.AuctionHouseFrame then f:SetPoint("TOPLEFT", _G.AuctionHouseFrame, "BOTTOMRIGHT", 4, 0)
-  elseif ctx == "mail" and _G.MailFrame then f:SetPoint("TOPLEFT", _G.MailFrame, "TOPRIGHT", 4, 0)
-  else f:SetPoint("TOP", UIParent, "TOP", 0, -150) end -- the window closed with a sync still pending
+-- Placement (D-110). The frame tries each candidate place in turn and keeps the first one that is fully on screen
+-- and clear of every shown bag, so its rows never sit over the backpack (bags are often moved, e.g. by Drift).
+-- If no candidate is clear, the first one is used. Rectangles are compared in screen pixels (GetRect x effective
+-- scale), so frames at different scales compare correctly. Read-only on Blizzard frames.
+local function Rect(fr)
+  if not (fr and fr.GetRect) then return nil end
+  local l, b, w, h = fr:GetRect()
+  if not (l and b and w and h) then return nil end
+  local s = fr:GetEffectiveScale() or 1
+  return { l * s, b * s, (l + w) * s, (b + h) * s }
 end
+Suggest.Rect = Rect
+
+local function Overlap(a, b) return a[1] < b[3] and b[1] < a[3] and a[2] < b[4] and b[2] < a[4] end
+
+local function Inside(a, outer) return a[1] >= outer[1] and a[2] >= outer[2] and a[3] <= outer[3] and a[4] <= outer[4] end
+
+-- The shown bag frames, read only (P-029). Blizzard's ContainerFrameSettingsManager:GetBagsShown() and
+-- ContainerFrameUtil_EnumerateContainerFrames() fill caches lazily (ContainerFrame.lua:2615, 2367 [SRC]): called from
+-- addon code while a cache is empty, they would create it tainted, and Blizzard's secure bag and AH code reads it next
+-- (ADDON_ACTION_BLOCKED on posting or using items). So read the cache only if it already exists (rawget), and
+-- otherwise look at the frames themselves: the combined bag, then ContainerFrameContainer.ContainerFrames in order.
+local function ShownBags()
+  local m = _G.ContainerFrameSettingsManager
+  local cached = type(m) == "table" and rawget(m, "bagsShown")
+  if type(cached) == "table" then return cached end
+  local out = {}
+  local combined = _G.ContainerFrameCombinedBags
+  if type(combined) == "table" and combined.IsShown and combined:IsShown() then out[1] = combined end
+  local c = _G.ContainerFrameContainer
+  local list = type(c) == "table" and rawget(c, "ContainerFrames")
+  if type(list) == "table" then
+    for i = 1, 32 do
+      local f = list[i]
+      if f == nil then break end
+      if f ~= combined and type(f) == "table" and f.IsShown and f:IsShown() then out[#out + 1] = f end
+    end
+  end
+  return out
+end
+Suggest.ShownBags = ShownBags
+
+local function BagRects()
+  local out = {}
+  for _, b in ipairs(ShownBags()) do
+    local r = b.IsShown and b:IsShown() and Rect(b)
+    if r then out[#out + 1] = r end
+  end
+  return out
+end
+Suggest.BagRects = BagRects
+
+local function Candidates()
+  local panel = ns.Panel and ns.Panel.frame
+  if ctx == "ah" and panel and panel:IsShown() then
+    return { { "TOPLEFT", panel, "BOTTOMLEFT", 0, -4 }, { "BOTTOMLEFT", panel, "TOPLEFT", 0, 4 },
+             { "TOPRIGHT", panel, "TOPLEFT", -4, 0 }, { "TOPLEFT", panel, "TOPRIGHT", 4, 0 } }
+  elseif ctx == "ah" and _G.AuctionHouseFrame then
+    local ah = _G.AuctionHouseFrame
+    return { { "TOPLEFT", ah, "BOTTOMRIGHT", 4, 0 }, { "TOPLEFT", ah, "BOTTOMLEFT", 0, -4 },
+             { "BOTTOMLEFT", ah, "TOPLEFT", 0, 4 } }
+  elseif ctx == "mail" and _G.MailFrame then
+    local mf = _G.MailFrame
+    return { { "TOPLEFT", mf, "TOPRIGHT", 4, 0 }, { "TOPLEFT", mf, "BOTTOMLEFT", 0, -4 },
+             { "TOPRIGHT", mf, "TOPLEFT", -4, 0 } }
+  end
+  return { { "TOP", UIParent, "TOP", 0, -150 } } -- the window closed with a sync still pending
+end
+
+local function Anchor(f)
+  local cands, bags, screen = Candidates(), BagRects(), Rect(UIParent)
+  for i, c in ipairs(cands) do
+    f:ClearAllPoints()
+    f:SetPoint(c[1], c[2], c[3], c[4], c[5])
+    local r = Rect(f)
+    local clear = r ~= nil and (screen == nil or Inside(r, screen))
+    for _, b in ipairs(bags) do if clear and Overlap(r, b) then clear = false end end
+    if clear then f.place = i return i end
+  end
+  local c = cands[1]
+  f:ClearAllPoints()
+  f:SetPoint(c[1], c[2], c[3], c[4], c[5])
+  f.place = 0 -- nowhere clear: the first place, overlapping
+  return 0
+end
+Suggest.Anchor = Anchor
 
 -- Rows and button states for the current data, and show or hide the frame.
 function Suggest.Refresh()
@@ -120,4 +198,18 @@ function Suggest.Init()
   Suggest.events = ev
   ns.Proposals.Prune()
   ns.Sync.Init()
+  -- D-110: re-place the frame when a bag opens or closes. Blizzard triggers these from ContainerFrame.lua [SRC] and
+  -- runs callbacks through securecallfunction / secureexecuterange (CallbackRegistry.lua [SRC]): no taint leaks back.
+  local reg = _G.EventRegistry
+  if type(reg) == "table" and type(reg.RegisterCallback) == "function" then
+    -- deferred a frame: OpenBag fires from the bag's OnShow, before the bag column is (re)anchored
+    local function now() if frame and frame:IsShown() then Anchor(frame) end end
+    local function replace()
+      if C_Timer and C_Timer.After then C_Timer.After(0, now) else now() end
+    end
+    for _, e in ipairs({ "ContainerFrame.OpenBag", "ContainerFrame.CloseBag", "ContainerFrame.OpenAllBags",
+                         "ContainerFrame.CloseAllBags" }) do
+      pcall(reg.RegisterCallback, reg, e, replace, Suggest)
+    end
+  end
 end

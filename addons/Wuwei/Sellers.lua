@@ -5,11 +5,13 @@
 -- Capture: every ITEM_SEARCH_RESULTS_UPDATED/ADDED and COMMODITY_SEARCH_RESULTS_UPDATED/ADDED, whoever searched
 -- (Blizzard's own UI included), on any character, while the house is known with confidence and is 114 or 117.
 -- One packed row per result row (the private pipeline parses this exactly):
---   WuweiDB.sellers = { v = 1, names = { "Name Surname", ... }, rows = { "<row>", ... },
+--   WuweiDB.sellers = { v = 2, names = { "Name Surname", ... }, rows = { "<row>", ... },
 --                       lastSweep = { ts, house, done, total } }          -- lastSweep optional
 --   row = "<ts>,<house>,<src>,<kind>,<itemID>,<qty>,<unit>,<band>,<auctionID>,<total>,<owners>"
 --     src  "sweep" (the item the seller sweep has in flight) | "search";  kind "c" commodity | "i" item
---     unit per-unit copper (commodity unitPrice; item floor(buyoutAmount / quantity), 0 without a buyout)
+--     unit per-unit copper (commodity unitPrice; item buyoutAmount, which is already per unit; 0 without a buyout)
+--          v1 (0.24.x) divided an item's buyoutAmount by its quantity (P-028): at load a v1 table is migrated to v2 by
+--          multiplying the unit of every item row with qty > 1 back by qty (exact to within qty - 1 copper)
 --     band Enum.AuctionHouseTimeLeftBand (Short 0, Medium 1, Long 2, VeryLong 3) for items; "" for commodities
 --          (they report timeLeftSeconds, and Blizzard's UI has no seconds -> band mapping to copy)
 --     total totalNumberOfOwners as reported;  owners = indexes into `names`, ";"-joined ("" if none)
@@ -38,7 +40,7 @@ local GetTime = GetTime
 local Sellers = {}
 ns.Sellers = Sellers
 
-Sellers.VERSION = 1
+Sellers.VERSION = 2       -- 2: item units are buyoutAmount as given (P-028); v1 tables are migrated at load
 Sellers.KEEP = 30000     -- rows kept (oldest dropped first)
 Sellers.DEDUP = 3600     -- s: the same (auctionID, qty, unit) is recorded once per this window
 Sellers.SEEN_MAX = 20000 -- dedup keys before expired ones are swept out
@@ -103,10 +105,30 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Store
 ----------------------------------------------------------------------------------------------------
+-- v1 -> v2 (P-028): v1 stored floor(buyoutAmount / quantity) for item rows, but buyoutAmount is already per unit.
+-- Multiplies those units back by qty; commodity rows and qty-1 rows are unchanged. Returns the rows changed.
+local function MigrateV1(s)
+  local n = 0
+  if type(s.rows) == "table" then
+    for i, row in ipairs(s.rows) do
+      local head, kind, rest1, qty, unit, tail = row:match("^(%d+,[^,]*,[^,]*,)([^,]*)(,[^,]*,)([^,]*),([^,]*)(,.*)$")
+      local q, u = tonumber(qty), tonumber(unit)
+      if kind == "i" and q and u and q > 1 and u > 0 then
+        s.rows[i] = head .. kind .. rest1 .. qty .. "," .. format("%d", u * q) .. tail
+        n = n + 1
+      end
+    end
+  end
+  s.v = Sellers.VERSION
+  return n
+end
+Sellers.MigrateV1 = MigrateV1
+
 local function Store(create)
   local db = ns.db
   if type(db) ~= "table" then return nil end
   local s = db.sellers
+  if type(s) == "table" and s.v == 1 then MigrateV1(s) end
   if type(s) ~= "table" or s.v ~= Sellers.VERSION then
     if not create then return nil end
     s = { v = Sellers.VERSION, names = {}, rows = {} }
@@ -364,7 +386,7 @@ function Sellers.CaptureItems(itemKey, pass)
       local qty, buy = Num(r.quantity), r.buyoutAmount
       local unit
       if buy == nil then unit = 0 -- bid only
-      elseif Num(buy) and qty and qty > 0 then unit = floor(buy / qty) end
+      elseif Num(buy) then unit = floor(Num(buy)) end -- per unit already (P-028: v1 divided by quantity)
       local band = Num(r.timeLeft)
       if qty and qty > 0 and unit and band and Record(ctx, "i", id, r, qty, unit, Int(band)) then added = added + 1 end
     end

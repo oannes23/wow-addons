@@ -136,9 +136,9 @@ def test_item_and_commodity_rows_packed_exactly():
         irow(1003, 1, None, 0, [], total=0),                # bid only: unit 0, no owner
     ])
     rows, names = stored(g)
-    assert g.WuweiDB.sellers.v == 1
+    assert g.WuweiDB.sellers.v == 2
     assert rows == ["%d,114,search,i,13518,1,250000,3,1001,1,1" % SERVER,
-                    "%d,114,search,i,13518,2,250,1,1002,5,2;3" % SERVER,
+                    "%d,114,search,i,13518,2,501,1,1002,5,2;3" % SERVER,   # buyoutAmount is per unit (P-028)
                     "%d,114,search,i,13518,1,0,0,1003,0," % SERVER], rows
     assert names == [S5, S6, S7], names
     commodity_search(rt, g, 2772, [crow(2001, 200, 4000, [S5]), crow(2002, 20, 4100, [S8, S6], total=2)])
@@ -280,6 +280,29 @@ def test_prune_through_and_names_compaction():
     # New sightings intern after the compacted names
     item_search(rt, g, 13518, [irow(9100, owners=[S7])])
     assert stored(g)[0][-1].endswith(",3") and stored(g)[1] == [S8, S6, S7]
+
+
+def test_v1_store_migrates_item_units_back_to_per_unit():
+    # P-028: v1 stored floor(buyoutAmount / quantity) for item rows; at load the units of item rows with qty > 1 are
+    # multiplied back by qty. Commodity rows, qty-1 rows, bid-only rows and unparseable rows are left alone.
+    rt, ns, g = boot()
+    g.WuweiDB.sellers = rt.eval("""{ v = 1, names = { "%s" }, rows = {
+      "500,117,search,i,6663,5,1999,3,7001,1,1",
+      "501,117,sweep,i,250382,3,6666,2,7002,1,1",
+      "502,117,search,i,8491,1,34900,3,7003,1,1",
+      "503,117,search,i,8491,4,0,3,7004,0,",
+      "504,114,search,c,2772,20,4100,,7005,1,1",
+      "garbage" } }""" % S5)
+    s = ns.Sellers.Store()
+    assert s.v == 2
+    rows = [s.rows[i] for i in range(1, len(s.rows) + 1)]
+    assert rows == ["500,117,search,i,6663,5,9995,3,7001,1,1",
+                    "501,117,sweep,i,250382,3,19998,2,7002,1,1",
+                    "502,117,search,i,8491,1,34900,3,7003,1,1",
+                    "503,117,search,i,8491,4,0,3,7004,0,",
+                    "504,114,search,c,2772,20,4100,,7005,1,1",
+                    "garbage"], rows
+    assert ns.Sellers.Store().rows[1] == rows[0]          # migrated once: a second Store() leaves v2 rows alone
 
 
 def sweep_list(rt, ns, ids):
@@ -570,7 +593,7 @@ def test_source_writes_and_sends():
     assert "WuweiDB" not in code
     assert not re.search(r"\bns\.db\.\w+\s*=", code)
     # Writes into the store go to its own fields
-    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep", "diag"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
+    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep", "diag", "v"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
     # One SendSearchQuery call site, inside Sellers.Tick; event handlers (after `local H = {}`) never send
     calls = [n for n, l in enumerate(lines, 1) if re.search(r"SendSearchQuery\s*[,(]", l.split("--", 1)[0])]
     tick = next(i for i, l in enumerate(lines, 1) if l.startswith("function Sellers.Tick"))

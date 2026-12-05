@@ -492,14 +492,14 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
   - **Storage, SavedVariables only (the pipeline parses this exactly; it replaces the per-scan layout this entry first proposed):**
     ```lua
     WuweiDB.sellers = {
-      v = 1,
+      v = 2,                     -- 1 until 0.25.0 (D-109: item units divided by quantity; migrated at load)
       names = { "Name Surname", ... },  -- array; rows refer to names by index (interned once)
       rows = { "<ts>,<house>,<src>,<kind>,<itemID>,<qty>,<unit>,<band>,<auctionID>,<total>,<owners>", ... },
       lastSweep = { ts = , house = , done = , total = , sent = , timeouts = , errors = , lastError = , paused = },  -- optional
       diag = { caps = { { k, id, pass, rows, total, str, empty, player, sec, other, listSecret, listOther, added, upgraded, ts }, ... }, blocked = { [reason] = count } },  -- 0.24.0 fix: counts only
     }
     ```
-    - `ts` = `GetServerTime()`; `house` 114 | 117; `src` = `"sweep"` when the row's item is the one the sweep has in flight, else `"search"` (a sweep reply that arrives after its timeout is a `"search"`); `kind` = `"c"` commodity | `"i"` item; `qty` = the row's quantity; `unit` = copper per unit (commodity `unitPrice`; item `floor(buyoutAmount / quantity)`, 0 for a bid-only row).
+    - `ts` = `GetServerTime()`; `house` 114 | 117; `src` = `"sweep"` when the row's item is the one the sweep has in flight, else `"search"` (a sweep reply that arrives after its timeout is a `"search"`); `kind` = `"c"` commodity | `"i"` item; `qty` = the row's quantity; `unit` = copper per unit (commodity `unitPrice`; item `buyoutAmount`, which is already per unit (D-109; v1 divided it by quantity), 0 for a bid-only row).
     - `band` = `Enum.AuctionHouseTimeLeftBand` for items (Short 0, Medium 1, Long 2, VeryLong 3 [SRC: AuctionHouseEnumsDocumentation]); `""` for commodities. They report `timeLeftSeconds`, and Blizzard's UI formats the seconds directly (`AuctionHouseUtil.FormatTimeLeft`), with no seconds-to-band thresholds to copy [SRC]. If a commodity band is ever wanted, add the seconds as a field (v = 2).
     - `total` = `totalNumberOfOwners` as reported (owners removed as ours don't lower it); `owners` = indexes into `names` joined by `;`, `""` if none.
     - **Own auctions:** the `"player"` token and any owner whose `MailLog.Norm` form matches a `WuweiDB.names` value (D-104: case, spaces and `-Realm` ignored) are removed from `owners`. A row then left with no owner, flagged as ours (`containsOwnerItem`, `containsAccountItem`, `numOwnerItems > 0`, or an owner was removed), and whose `total` is no more than the owners removed, is dropped. A grouped row keeps the other sellers (`total` unchanged).
@@ -587,6 +587,13 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
   - `Ledger.Repair4` (one-time, `ledgerRepair` 4) repairs older rows: a `mail` row whose postage is at least its money + 30c has the money taken out and is marked `repaired`. Postage is 30c per attachment (30c bare), so a correct row only passes that test when it attaches under ~3s of gold. The pipeline applies the same rule on import (`money.letter_postage`).
   - Player state written: none new (ledger rows only).
   - **What breaks:** if Forever changes the postage price per attachment, the repair test still holds for normal gold amounts. The rule only misfires on letters carrying a few copper.
+
+- D-109 (2026-12-05, found by the partner's Claude via the coordination relay; owner: "go ahead with all of that"): **Seller sightings store an item's buyoutAmount as the unit price.**
+  - Found: the partner reported its real asks for three Blackwater auctions that the seller map had at a fraction of the price. 5x Giant Growth recipe at 99s99c was stored as 1999 (99s99c / 5), 2x Black Tabby at 3g49 as 17450, and 3x Elixir of Spirit at 2g as 6666. D-105 computed `floor(buyoutAmount / quantity)` for item rows, but `ItemSearchResultInfo.buyoutAmount` is already the per-unit price: Blizzard's ItemSellFrame seeds its per-unit price box from `searchResult.buyoutAmount` [SRC Blizzard_AuctionHouseItemSellFrame.lua:325-326; INGAME 2026-12-05: the partner's own posts]. Every multi-quantity item row since 0.24.0 understated the ask by its quantity (P-028).
+  - Fix: `unit = floor(buyoutAmount)` for item rows.
+  - `WuweiDB.sellers.v` 1 -> 2. `Sellers.MigrateV1` (run by `Store()` on a v1 table) multiplies the unit of every item row with qty > 1 by qty, which is exact to within qty - 1 copper. Commodity, qty-1, bid-only and unparseable rows are left alone. The pipeline repairs its store and any v1 rows it reads the same way.
+  - Player state written: none new (`WuweiDB.sellers` only).
+  - **What breaks:** a migrated row can differ from a fresh v2 sighting of the same auction by a few copper, so one auction can be recorded twice within the dedup window right after the upgrade. Sightings are counted per sighting, so the effect is cosmetic.
 
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
@@ -780,4 +787,5 @@ Open [TODO-INGAME] from the keyboard flow: whether the third `unitPrice` argumen
     - Click a second-line icon: it becomes the snipe target and its border highlights.
     - Note whether the 2 px overlap between wrapped lines looks wrong.
 103. **Mail postage (D-108) [TODO-INGAME].** Mail gold from one bank alt to the other with one item attached, then run `/wuwei ledger`: postage grows by the stamp (30c per item), not by the gold, and "between bank alts sent" grows by the gold. After the first `/reload` on 0.25.0, the 12-03 150 g letter reads as 1s80c of postage.
+104. **Seller units (D-109) [TODO-INGAME].** At an AH, search an item with a multi-quantity auction (several copies posted together; the row shows a quantity above 1) and note its price per unit. After the next import, that auction's sighting in `data/sellers/report.md` / profiles shows the same per-unit price, not price / quantity. On the first `/reload` on 0.25.0, a stored v1 table becomes `v = 2` (`/dump WuweiDB.sellers.v`).
 

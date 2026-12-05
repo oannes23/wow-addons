@@ -534,9 +534,9 @@ def test_slash_prints_counts_never_names():
     assert "last sweep at house 114: 2/2 items, 0m ago" in o, o
     no_names(o)
     g.SlashCmdList.WUWEI("sellers bogus")
-    assert "usage: /wuwei sellers [sweep | stop | debug]" in printed(g, before)
+    assert "usage: /wuwei sellers [sweep | study | stop | debug]" in printed(g, before)
     g.SlashCmdList.WUWEI("help")
-    assert "sellers [sweep|stop|debug]" in printed(g, before)
+    assert "sellers [sweep|study|stop|debug]" in printed(g, before)
     no_names(printed(g))
 
 
@@ -593,7 +593,7 @@ def test_source_writes_and_sends():
     assert "WuweiDB" not in code
     assert not re.search(r"\bns\.db\.\w+\s*=", code)
     # Writes into the store go to its own fields
-    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep", "diag", "v"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
+    assert set(re.findall(r"\bs\.(\w+)\s*=", code)) <= {"names", "rows", "lastSweep", "diag", "v", "study"}, set(re.findall(r"\bs\.(\w+)\s*=", code))
     # One SendSearchQuery call site, inside Sellers.Tick; event handlers (after `local H = {}`) never send
     calls = [n for n, l in enumerate(lines, 1) if re.search(r"SendSearchQuery\s*[,(]", l.split("--", 1)[0])]
     tick = next(i for i, l in enumerate(lines, 1) if l.startswith("function Sellers.Tick"))

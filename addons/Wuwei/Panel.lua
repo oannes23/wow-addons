@@ -367,6 +367,11 @@ local function Build()
   f.sweep:SetPoint("TOPRIGHT", f, "TOPRIGHT", -108, -46)
   f.sweep:SetScript("OnClick", function() if ns.Sellers then ns.Sellers.Toggle() end end)
   f.sweep:Hide()
+  f.study = CreateFrame("Button", nil, f, "UIPanelButtonTemplate") -- D-111: study sweep start / stop
+  f.study:SetSize(96, 16)
+  f.study:SetPoint("TOPRIGHT", f, "TOPRIGHT", -208, -46)
+  f.study:SetScript("OnClick", function() if ns.Sellers then ns.Sellers.ToggleStudy() end end)
+  f.study:Hide()
   f.steals = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- status line of the current mode
   f.steals:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -50)
   f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -429,10 +434,14 @@ function Panel.Refresh()
     f.smode:Hide()
   end
   if mode == "steals" and ns.Sellers then
-    f.sweep:SetText(ns.Sellers.Active() and L["Stop sweep"] or L["Seller sweep"])
+    local m = ns.Sellers.Mode and ns.Sellers.Mode()
+    f.sweep:SetText(m == "sweep" and L["Stop sweep"] or L["Seller sweep"])
     f.sweep:Show()
+    f.study:SetText(m == "study" and L["Stop study"] or L["Study"])
+    f.study:Show()
   else
     f.sweep:Hide()
+    f.study:Hide()
   end
   if action then f.scan:SetText(action) f.scan:Show() else f.scan:Hide() end
   local checks = mode == "steals" and ns.Steals and ns.Steals.CheckCount and ns.Steals.CheckCount() or 0

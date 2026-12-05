@@ -8,7 +8,7 @@
 --   WuweiDB.sellers = { v = 2, names = { "Name Surname", ... }, rows = { "<row>", ... },
 --                       lastSweep = { ts, house, done, total } }          -- lastSweep optional
 --   row = "<ts>,<house>,<src>,<kind>,<itemID>,<qty>,<unit>,<band>,<auctionID>,<total>,<owners>"
---     src  "sweep" (the item the seller sweep has in flight) | "search";  kind "c" commodity | "i" item
+--     src  "sweep" (the item the seller sweep has in flight) | "study" (D-111) | "search";  kind "c" commodity | "i" item
 --     unit per-unit copper (commodity unitPrice; item buyoutAmount, which is already per unit; 0 without a buyout)
 --          v1 (0.24.x) divided an item's buyoutAmount by its quantity (P-028): at load a v1 table is migrated to v2 by
 --          multiplying the unit of every item row with qty > 1 back by qty (exact to within qty - 1 copper)
@@ -28,6 +28,11 @@
 -- scan runs, while a Blizzard item or sell page is open (D-069), for YIELD s after the player's own search, for SETTLE
 -- s after a browse reply (D-066), and while the client's throttled-message queue is busy. AH close stops it; the next
 -- start resumes where it stopped for the same list and house.
+--
+-- Study sweep (D-111, `Study` button or `/wuwei sellers study`): the same machinery over ns.SELLERS.study's list for
+-- this house, repeated `rounds` times, each round starting `gap` s after the previous one started. Rows carry src
+-- "study" and skip the dedup between rounds; every study search is logged in WuweiDB.sellers.study.q so the pipeline
+-- can tell "searched and gone" from "not searched". The AH closing pauses a study instead of stopping it.
 --
 -- Never calls a HasRestrictions API. Writes only WuweiDB.sellers. No name is printed, exported or put in the ledger.
 local _, ns = ...
@@ -54,6 +59,11 @@ Sellers.TIMEOUT = 5      -- s without a reply: skip the item
 Sellers.RESERVE = 30     -- shared throttle tokens left for the player (as Steals.RESERVE, D-036)
 Sellers.SETTLE = 1.5     -- s after a browse reply before an item search (D-066)
 Sellers.YIELD = 3        -- s after the player's own search
+-- Study sweep (D-111)
+Sellers.STUDY_IDLE = 3600 -- s without the AH open before a paused study ends
+Sellers.STUDY_KEEP = 6000 -- study search-log entries kept
+Sellers.STUDY_GAP = 1200  -- s between round starts when the list doesn't say
+Sellers.STUDY_ROUNDS = 3  -- rounds when the list doesn't say
 
 local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 
@@ -260,6 +270,19 @@ function Sellers.Prune(through)
   end
   s.rows, s.names = keep, names
   idxFor = nil
+  -- D-111: the study search log and runs follow the rows' through stamp and keep their own cap.
+  local st = type(s.study) == "table" and s.study
+  if st then
+    for _, k in ipairs({ "q", "runs" }) do
+      local t, out = type(st[k]) == "table" and st[k] or {}, {}
+      for _, e in ipairs(t) do
+        local ts = k == "q" and type(e) == "string" and tonumber(e:match("^%d+,(%d+),")) or (type(e) == "table" and Num(e.ts))
+        if ts and not (through and ts <= through) then out[#out + 1] = e end
+      end
+      while #out > Sellers.STUDY_KEEP do table.remove(out, 1) end
+      st[k] = out
+    end
+  end
   return dropped
 end
 
@@ -287,7 +310,8 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Capture
 ----------------------------------------------------------------------------------------------------
-local SW = { active = false, list = {}, i = 1, done = 0 } -- sweep state
+local SW = { active = false, list = {}, i = 1, done = 0 } -- sweep state (mode "sweep" | "study")
+local studySeen = {} -- D-111: dedup key -> study round it was recorded in
 Sellers.sweep = SW
 
 local function OwnNames()
@@ -322,7 +346,12 @@ local function Record(ctx, kind, id, r, qty, unit, band)
   qty, unit, auc, total = floor(qty), floor(unit), floor(auc), floor(total)
   local key = auc .. ":" .. qty .. ":" .. unit
   local kept, removed = Owners(r.owners, ctx.own)
-  if Seen(key, ctx.ts) then
+  local mine = SW.active and SW.inflight and SW.inflight.id == id
+  local study = mine and SW.mode == "study"
+  -- D-111: between study rounds the same auction is recorded again (seeing it still there is the signal).
+  local dup = Seen(key, ctx.ts)
+  if study then dup = studySeen[key] == SW.round end
+  if dup then
     -- A later read of the same auction with more names (names can arrive after the first results event): rewrite the
     -- stored row in place, keeping its time and source.
     local prev = rowOf[key]
@@ -346,7 +375,7 @@ local function Record(ctx, kind, id, r, qty, unit, band)
   if #kept == 0 and ours and total <= removed then return false end
   local idx = {}
   for k, n in ipairs(kept) do idx[k] = Intern(ctx.s, n) end
-  local src = (SW.active and SW.inflight and SW.inflight.id == id) and "sweep" or "search"
+  local src = study and "study" or mine and "sweep" or "search"
   local s = ctx.s
   local row = concat({ Int(ctx.ts), ctx.house, src, kind, Int(id), Int(qty), Int(unit), band, Int(auc), Int(total),
     concat(idx, ";") }, ",")
@@ -354,7 +383,11 @@ local function Record(ctx, kind, id, r, qty, unit, band)
   rowOf[key] = { row = row, n = #kept }
   if #kept + removed < total then ctx.incomplete = true end
   Mark(key, ctx.ts)
-  if src == "sweep" then SW.rows = (SW.rows or 0) + 1 end
+  if study then studySeen[key] = SW.round end
+  if mine then
+    SW.rows = (SW.rows or 0) + 1
+    SW.inflight.rows = (SW.inflight.rows or 0) + 1
+  end
   return true
 end
 
@@ -456,6 +489,21 @@ function Sellers.List()
   return out, "carry and wanted lists"
 end
 
+-- D-111: this house's study list from ns.SELLERS.study, plus its gap (s) and rounds.
+function Sellers.StudyList(house)
+  local out, seenID = {}, {}
+  local S = type(ns.SELLERS) == "table" and ns.SELLERS.study
+  if type(S) ~= "table" then return out, Sellers.STUDY_GAP, Sellers.STUDY_ROUNDS end
+  local hs = type(S.houses) == "table" and S.houses[house]
+  for _, id in ipairs(type(hs) == "table" and hs or {}) do
+    if ValidID(id) and not seenID[id] then seenID[id] = true out[#out + 1] = id end
+  end
+  local gap, rounds = Num(S.gap), Num(S.rounds)
+  gap = gap and gap >= 60 and floor(gap) or Sellers.STUDY_GAP
+  rounds = rounds and rounds >= 1 and rounds <= 12 and floor(rounds) or Sellers.STUDY_ROUNDS
+  return out, gap, rounds
+end
+
 local function Sorts()
   local so = Enum and Enum.AuctionHouseSortOrder
   return { { sortOrder = so and so.Price or 0, reverseSort = false } }
@@ -483,6 +531,24 @@ local function Miss(id, why)
   d.miss[id] = why
 end
 
+local function StudyStore()
+  local s = Store(true)
+  if not s then return nil end
+  if type(s.study) ~= "table" then s.study = {} end
+  if type(s.study.q) ~= "table" then s.study.q = {} end
+  if type(s.study.runs) ~= "table" then s.study.runs = {} end
+  return s.study
+end
+
+-- One study search outcome: a answered, t no answer, k no key info, d dropped, e error.
+local function LogStudy(id, status, rows)
+  if SW.mode ~= "study" then return end
+  local st = StudyStore()
+  if not st then return end
+  st.q[#st.q + 1] = concat({ Int(SW.run), Int(Now()), SW.house, SW.round, Int(id), status, Int(rows or 0) }, ",")
+  while #st.q > Sellers.STUDY_KEEP do table.remove(st.q, 1) end
+end
+
 local function SaveProgress()
   local s = Store(true)
   if s then
@@ -498,8 +564,11 @@ local function SetTicker(on)
   ticker:SetScript("OnUpdate", on and function() Sellers.Tick() end or nil)
 end
 
--- The item in flight is answered (or timed out): on to the next.
-local function Advance()
+-- The item in flight is answered (or timed out): on to the next. status: the study log code (D-111).
+local function Advance(status)
+  local f = SW.inflight
+  local id = f and f.id or SW.list[SW.i]
+  if id then LogStudy(id, status or "a", f and f.rows) end
   SW.inflight, SW.tries, SW.keyWait = nil, nil, nil
   SW.done = SW.i
   SW.i = SW.i + 1
@@ -507,7 +576,24 @@ local function Advance()
 end
 
 local function Finish()
+  if SW.mode == "study" and SW.round < SW.rounds then -- D-111: wait for the next round
+    SW.waitUntil = SW.roundAt + SW.gap
+    SaveProgress()
+    Say(format(L["Study round %d/%d done at house %d: %d items · %d sightings; the next round starts in %s."], SW.round,
+      SW.rounds, SW.house, SW.done, SW.rows or 0, ns.Plan.AgeText(math.max(0, SW.waitUntil - GetTime()))))
+    Refresh()
+    return
+  end
   SW.active, SW.result, SW.endedAt = false, "done", GetTime()
+  if SW.mode == "study" then
+    resume = nil
+    SetTicker(false)
+    SaveProgress()
+    Say(format(L["Study done at house %d: %d rounds of %d items · %d sightings."], SW.house, SW.rounds, #SW.list,
+      SW.rows or 0))
+    Refresh()
+    return
+  end
   resume = nil
   SetTicker(false)
   SaveProgress()
@@ -522,6 +608,14 @@ function Sellers.StopSweep(reason)
   SW.active, SW.result, SW.endedAt = false, reason or "stop", GetTime()
   -- An item still in flight is asked again on resume.
   SW.inflight = nil
+  if SW.mode == "study" then -- D-111: a study isn't resumed; starting again is a new run
+    resume = nil
+    SetTicker(false)
+    SaveProgress()
+    Say(format(L["Study ended in round %d/%d at %d/%d (%s)."], SW.round, SW.rounds, SW.done, #SW.list, L[reason or "stop"]))
+    Refresh()
+    return true
+  end
   resume = { sig = SW.sig, house = SW.house, nextI = SW.i }
   SetTicker(false)
   SaveProgress()
@@ -561,13 +655,35 @@ Sellers.Blocked = Blocked
 -- One step. Called from OnUpdate while a sweep runs (never from an event handler); safe any time.
 function Sellers.Tick()
   if not SW.active then return end
-  if not AHOpen() then return Sellers.StopSweep("closed") end
   local now = GetTime()
+  if SW.mode == "study" then -- D-111: the AH closing pauses a study; another house or an hour away ends it
+    if not AHOpen() then
+      SW.inflight, SW.closedAt = nil, SW.closedAt or now
+      if SW.paused ~= "auction house closed" then SW.paused = "auction house closed" Refresh() end
+      if now - SW.closedAt >= Sellers.STUDY_IDLE then return Sellers.StopSweep("auction house closed too long") end
+      return
+    end
+    SW.closedAt = nil
+    if Sellers.House() ~= SW.house then return Sellers.StopSweep("another house") end
+    if SW.waitUntil then
+      if now < SW.waitUntil then
+        if SW.paused ~= "next round" then SW.paused = "next round" Refresh() end
+        return
+      end
+      SW.waitUntil, SW.paused = nil, nil
+      SW.round, SW.i, SW.done, SW.roundAt = SW.round + 1, 1, 0, now
+      studySeen = {}
+      Say(format(L["Study round %d/%d started at house %d."], SW.round, SW.rounds, SW.house))
+      Refresh()
+    end
+  elseif not AHOpen() then
+    return Sellers.StopSweep("closed")
+  end
   if SW.inflight then
     if now - SW.inflight.at < Sellers.TIMEOUT then return end
     SW.timeouts = (SW.timeouts or 0) + 1
     Miss(SW.inflight.id, SW.inflight.commodity and "no answer (commodity)" or "no answer")
-    Advance()
+    Advance("t")
   end
   if SW.i > #SW.list then return Finish() end
   local why = Blocked(now)
@@ -595,7 +711,7 @@ function Sellers.Tick()
     if now - SW.keyWait.at >= Sellers.KEYINFO_WAIT then
       SW.keyWait, SW.nokey = nil, (SW.nokey or 0) + 1
       Miss(id, "no key info")
-      Advance()
+      Advance("k")
     end
     return
   end
@@ -606,7 +722,7 @@ function Sellers.Tick()
   local ok, err = pcall(C_AuctionHouse.SendSearchQuery, key, Sorts(), true)
   if not ok then
     SW.errors, SW.lastError = (SW.errors or 0) + 1, tostring(err)
-    if SW.inflight and SW.inflight.id == id then Advance() end
+    if SW.inflight and SW.inflight.id == id then Advance("e") end
   end
   Refresh()
 end
@@ -618,6 +734,7 @@ end
 
 function Sellers.StartSweep()
   if SW.active then return false end
+  SW.mode = "sweep"
   if not AHOpen() then Say(L["Open the auction house first."]) return false end
   local house = Sellers.House()
   if not house then
@@ -653,6 +770,7 @@ function Sellers.StartSweep()
   SW.drops, SW.nokey, SW.tries, SW.keyWait = 0, 0, nil, nil
   do local d = Diag() if d and start == 1 then d.miss = {} end end
   SW.result, SW.startedAt, SW.lastError, SW.toldPage = nil, GetTime(), nil, nil
+  SW.round, SW.rounds, SW.waitUntil, SW.closedAt = 1, 1, nil, nil
   SaveProgress()
   if start > 1 then
     Say(format(L["Seller sweep resumed at %d/%d (house %d)."], start - 1, #list, house))
@@ -665,14 +783,85 @@ function Sellers.StartSweep()
   return true
 end
 
+-- D-111: a study run over this house's study list.
+function Sellers.StartStudy()
+  if SW.active then
+    Say(L["Study: a seller sweep is running; stop it first."])
+    return false
+  end
+  if not AHOpen() then Say(L["Open the auction house first."]) return false end
+  local house = Sellers.House()
+  if not house then
+    Say(L["Study: this house isn't known (114 or 117); set it with /wuwei house <id>."])
+    return false
+  end
+  if ns.Steals and ns.Steals.Active and ns.Steals.Active() then
+    Say(L["Study: a steals scan is running; stop it or let it finish first."])
+    return false
+  end
+  local AH = C_AuctionHouse
+  if not (AH and AH.SendSearchQuery and AH.MakeItemKey) then
+    Say(L["This client lacks the item search API; seller sweep unavailable."])
+    return false
+  end
+  local list, gap, rounds = Sellers.StudyList(house)
+  if #list == 0 then
+    Say(format(L["Study: no study list for house %d yet (the pipeline writes it into Data/Carry.lua)."], house))
+    return false
+  end
+  resume = nil
+  local now = GetTime()
+  SW.active, SW.mode, SW.list, SW.sig, SW.house, SW.i, SW.done = true, "study", list, concat(list, ","), house, 1, 0
+  SW.sent, SW.rows, SW.timeouts, SW.errors, SW.inflight, SW.lastSend, SW.paused = 0, 0, 0, 0, nil, nil, nil
+  SW.drops, SW.nokey, SW.tries, SW.keyWait = 0, 0, nil, nil
+  SW.result, SW.startedAt, SW.lastError, SW.toldPage = nil, now, nil, nil
+  SW.round, SW.rounds, SW.gap, SW.roundAt, SW.waitUntil, SW.closedAt = 1, rounds, gap, now, nil, nil
+  SW.run = Now()
+  studySeen = {}
+  local st = StudyStore()
+  if st then
+    st.runs[#st.runs + 1] = { ts = SW.run, house = house, rounds = rounds, gap = gap, n = #list }
+    while #st.runs > 200 do table.remove(st.runs, 1) end
+  end
+  SaveProgress()
+  Say(format(L["Study started: %d items at house %d, %d rounds %s apart. Keep the auction house open for each round; closing it pauses the study."],
+    #list, house, rounds, ns.Plan.AgeText(gap)))
+  SetTicker(true)
+  Sellers.Tick()
+  Refresh()
+  return true
+end
+
+function Sellers.Mode() return SW.active and SW.mode or nil end
+
 function Sellers.Toggle()
+  if SW.active and SW.mode == "study" then
+    Say(L["Seller sweep: a study is running; Stop study first."])
+    return false
+  end
   if SW.active then return Sellers.StopSweep("stop") end
   return Sellers.StartSweep()
+end
+
+function Sellers.ToggleStudy()
+  if SW.active and SW.mode == "study" then return Sellers.StopSweep("stop") end
+  return Sellers.StartStudy()
 end
 
 -- The Steals tab status piece: "sweep N/M" while running (with why it waits), the outcome afterwards, else "".
 function Sellers.StatusText()
   local m = #SW.list
+  if SW.active and SW.mode == "study" then
+    if SW.waitUntil then
+      return format(L["study round %d/%d done, next in %s"], SW.round, SW.rounds,
+        ns.Plan.AgeText(math.max(0, SW.waitUntil - GetTime()))) .. (SW.closedAt and L[" (auction house closed)"] or "")
+    end
+    return format(L["study r%d/%d %d/%d"], SW.round, SW.rounds, SW.done, m)
+      .. (SW.paused and format(L[" (waiting: %s)"], L[SW.paused]) or "")
+  end
+  if SW.mode == "study" and SW.result then
+    return SW.result == "done" and format(L["study done %d rounds"], SW.rounds) or format(L["study ended r%d/%d"], SW.round, SW.rounds)
+  end
   if SW.active then
     return format(L["sweep %d/%d"], SW.done, m) .. (SW.paused and format(L[" (waiting: %s)"], L[SW.paused]) or "")
   end
@@ -714,6 +903,19 @@ function Sellers.Lines()
   end
   local list, src = Sellers.List()
   out[#out + 1] = format(L["sellers: sweep list %d items (%s)"], #list, L[src])
+  local h = Sellers.House()
+  if h then
+    local sl, gap, rounds = Sellers.StudyList(h)
+    out[#out + 1] = format(L["sellers: study list %d items at house %d (%d rounds, %s apart)"], #sl, h, rounds,
+      ns.Plan.AgeText(gap))
+  end
+  local st = s and type(s.study) == "table" and s.study
+  local runs = st and type(st.runs) == "table" and st.runs or {}
+  local last = runs[#runs]
+  if type(last) == "table" and Num(last.ts) then
+    out[#out + 1] = format(L["sellers: last study at house %s %s ago; %d study searches logged"], tostring(last.house),
+      ns.Plan.AgeText(math.max(0, Now() - last.ts)), type(st.q) == "table" and #st.q or 0)
+  end
   local st = Sellers.StatusText()
   if st ~= "" then out[#out + 1] = L["sellers: "] .. st end
   return out
@@ -750,13 +952,16 @@ function Sellers.Slash(rest)
   if sub == "sweep" then
     Sellers.Toggle()
     return {}
+  elseif sub == "study" then
+    Sellers.ToggleStudy()
+    return {}
   elseif sub == "stop" then
     if not Sellers.StopSweep("stop") then return { L["sellers: no sweep running"] } end
     return {}
   elseif sub == "debug" then
     return Sellers.DebugLines()
   elseif sub ~= "" then
-    return { L["usage: /wuwei sellers [sweep | stop | debug]"] }
+    return { L["usage: /wuwei sellers [sweep | study | stop | debug]"] }
   end
   return Sellers.Lines()
 end
@@ -790,7 +995,10 @@ end
 H.COMMODITY_SEARCH_RESULTS_ADDED = H.COMMODITY_SEARCH_RESULTS_UPDATED
 function H.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED() lastBrowseAt = GetTime() end
 H.AUCTION_HOUSE_BROWSE_RESULTS_ADDED = H.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED
-function H.AUCTION_HOUSE_CLOSED() Sellers.StopSweep("closed") end
+function H.AUCTION_HOUSE_CLOSED()
+  if SW.active and SW.mode == "study" then SW.inflight = nil return end -- D-111: paused; Tick keeps the clock
+  Sellers.StopSweep("closed")
+end
 -- The client dropped a queued message: if it was the sweep's search just sent, send it again (RETRIES), else skip.
 function H.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
   local f = SW.inflight
@@ -798,7 +1006,7 @@ function H.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
   SW.drops = (SW.drops or 0) + 1
   if (f.tries or 0) >= Sellers.RETRIES then
     Miss(f.id, "dropped")
-    Advance()
+    Advance("d")
     return
   end
   SW.inflight, SW.tries = nil, (f.tries or 0) + 1 -- the same item goes out again on a later tick
@@ -836,6 +1044,7 @@ end
 function Sellers.ResetSession()
   seen, seenN, resume, yieldUntil, lastBrowseAt, rowOf = {}, 0, nil, -huge, -huge, {}
   SW.active, SW.list, SW.i, SW.done, SW.result, SW.inflight, SW.paused = false, {}, 1, 0, nil, nil, nil
+  SW.mode, SW.round, SW.rounds, SW.waitUntil, SW.closedAt, studySeen = nil, nil, nil, nil, nil, {}
   SetTicker(false)
 end
 Sellers.Seed = Seed

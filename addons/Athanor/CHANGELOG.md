@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+- **Cost per skill point comes first.** Each step now leads with what a skill point costs (gold; green with a `+` when the step earns money), and the header shows the route's average.
+- **Options for every step.** A third line under each step names the next-cheapest recipes for the same skill range with their cost per point. Recipes you don't have yet are marked `(learn)` (trainer) or `(recipe)` (a recipe item). The route itself still only plans recipes you know or can learn at a trainer.
+- **What a step's product sells for.** For steps that make an item, the third line says where the plan sells it (for example `Horde 6 × 1s 2c, vendor 13 × 20c`). Click **?** on a step for the details: every way out (each auction house's price after the cut and how many it can take, disenchant, vendor), which one the plan counts on, the three options, and how to get any recipe you're missing.
+- **Switch exits off.** `/athanor exit ah off` (or `de`, `vendor`), or the Orrery menu: Athanor then never counts on auctioning, disenchanting or vendoring what you craft. Routes, the Profit view and cooldown values all change to match, and the header shows which exits are on. Buying from the auction house is not affected.
+- **Missing recipes.** The details show how to learn each missing recipe: the trainer (with the skill and cost once you've visited one), or the recipe item with its current auction price at each house, the vendor price if you've seen a vendor sell it, and where the game says it comes from.
+- **Polestar (optional).** With the Polestar addon installed, the details also say where Polestar finds the recipe (vendor, drop, quest), and **Guide me** opens Polestar's guide to it with the arrow. The new **Polestar** button (or `/athanor polestar`) opens your route as a Polestar guide that follows your skill and updates as you buy. Without Polestar, nothing changes.
+- Needs the new ladder data (recipe items with their auction prices); with older data the missing-recipe line shows the recipe's name only.
+
 ## 0.3.0
 - Settings in the Orrery minimap menu when Orrery is installed (SPEC D-013); the slash command works as before.
 

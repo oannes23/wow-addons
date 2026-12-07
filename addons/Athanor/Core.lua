@@ -10,6 +10,7 @@ local DEFAULTS = {
   shown = true,          -- panel beside the profession window
   includeTrainer = true, -- plan with unlearned trainer recipes (marked Learn)
   house = "both",        -- "both" | 114 | 117
+  exits = {},            -- { ah, de, vendor } = bool: which exits products may take (D-017); filled from EXITS below
   target = {},           -- [profession] = skill to plan to (else the current cap)
   trainer = {},          -- [recipe spell] = { skill, cost, level, at } from trainer visits (Scan.lua)
   trainerSeen = {},      -- [profession] = highest learn skill a scanned trainer listed (D-003)
@@ -20,11 +21,17 @@ local DEFAULTS = {
   -- shopping = { at, prof, name, items = { { id, qty, house, src, via }, ... } }: written by the panel (D-010)
 }
 
+local EXITS = { "ah", "de", "vendor" } -- D-017: all on unless switched off
+
 local function InitDB()
   AthanorDB = AthanorDB or {}
   local db = AthanorDB
   for k, v in pairs(DEFAULTS) do
     if db[k] == nil then db[k] = type(v) == "table" and {} or v end
+  end
+  if type(db.exits) ~= "table" then db.exits = {} end
+  for _, k in ipairs(EXITS) do
+    if db.exits[k] == nil then db.exits[k] = true end
   end
   ns.db = db
 end
@@ -38,7 +45,7 @@ function ns.Context(state)
   if type(ench) == "number" and ench > 0 then deSkill = ench end
   return {
     houses = houses, learned = state and state.learned or {}, trainer = db.trainer, trainerSeen = db.trainerSeen,
-    vendor = db.vendor,
+    vendor = db.vendor, exits = db.exits,
     deSkill = deSkill, includeTrainer = db.includeTrainer,
   }
 end
@@ -47,9 +54,20 @@ local function Say(msg) print("|cffd08a3cAthanor|r: " .. msg) end
 ns.Say = Say
 
 local function Usage()
-  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · view route|profit|cooldowns · cd · cd forget NAME · debug"])
+  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · exit ah|de|vendor on|off · view route|profit|cooldowns · polestar · cd · cd forget NAME · debug"])
 end
 
+
+local EXIT_ALIAS = { ah = "ah", auction = "ah", de = "de", disenchant = "de", vendor = "vendor" }
+
+-- "selling to: auction house on · disenchant on · vendor off" (D-017).
+local function ExitsLine()
+  local ex = ns.db.exits
+  local function S(k) return ex[k] ~= false and L["on"] or L["off"] end
+  local line = format(L["products sell to: auction house %s · disenchant %s · vendor %s"], S("ah"), S("de"), S("vendor"))
+  if ex.ah == false and ex.de == false and ex.vendor == false then line = line .. " · " .. L["products are worth nothing to the plan"] end
+  return line
+end
 
 -- One path for the slash command and the Orrery menu (repo ADR 0003, rule 3).
 local function Do(cmd, arg)
@@ -70,6 +88,18 @@ local function Do(cmd, arg)
   elseif cmd == "trainer" then
     db.includeTrainer = arg ~= "off"
     Say(db.includeTrainer and L["planning with trainer recipes"] or L["planning with known recipes only"])
+  elseif cmd == "exit" then
+    local which, onoff = arg:match("^(%S+)%s*(%S*)$")
+    local key = EXIT_ALIAS[which or ""]
+    if which and not key then return Usage() end
+    if key then
+      if onoff ~= "on" and onoff ~= "off" then return Usage() end
+      db.exits[key] = onoff == "on"
+    end
+    Say(ExitsLine())
+  elseif cmd == "polestar" then
+    if ns.Star then ns.Star.ShowRoute() end
+    return
   elseif cmd == "view" then
     if arg ~= "route" and arg ~= "profit" and arg ~= "cooldowns" then return Usage() end
     db.view = arg
@@ -100,7 +130,7 @@ end
 -- Orrery's menu (repo ADR 0003): every row runs the same Do() as the slash command.
 local function OrreryOptions()
   local db = ns.db
-  return {
+  local opts = {
     { type = "toggle", label = L["Panel"], get = function() return db.shown end,
       set = function(v) if db.shown ~= v then Do("") end end, -- the bare command toggles
       tip = L["The route panel beside the profession window."] },
@@ -113,10 +143,22 @@ local function OrreryOptions()
     { type = "toggle", label = L["Plan with trainer recipes"], get = function() return db.includeTrainer end,
       set = function(v) Do("trainer", v and "on" or "off") end,
       tip = L["Off plans with the recipes you already know."] },
+    { type = "toggle", label = L["Sell products at the AH"], get = function() return db.exits.ah ~= false end,
+      set = function(v) Do("exit", "ah " .. (v and "on" or "off")) end,
+      tip = L["Off: the plan never counts on auctioning what you craft (D-017)."] },
+    { type = "toggle", label = L["Disenchant products"], get = function() return db.exits.de ~= false end,
+      set = function(v) Do("exit", "de " .. (v and "on" or "off")) end },
+    { type = "toggle", label = L["Sell products to vendors"], get = function() return db.exits.vendor ~= false end,
+      set = function(v) Do("exit", "vendor " .. (v and "on" or "off")) end },
     { type = "action", label = L["Plan to your skill cap"], run = function() Do("target", "cap") end,
       tip = L["For the profession on screen."] },
     { type = "action", label = L["Print cooldowns"], run = function() Do("cd") end },
   }
+  if ns.Star and ns.Star.Available() then
+    opts[#opts + 1] = { type = "action", label = L["Route in Polestar"], run = function() Do("polestar") end,
+      tip = L["Open the route as a Polestar guide (D-020)."] }
+  end
+  return opts
 end
 
 function ns.RegisterOrrery()
@@ -133,5 +175,6 @@ EventUtil.ContinueOnAddOnLoaded(addonName, function()
   InitDB()
   if ns.Scan then ns.Scan.Init() end
   if ns.Panel then ns.Panel.Init() end
+  if ns.Star then ns.Star.Init() end -- Polestar is an OptionalDep: loaded before us when installed (D-020)
   ns.RegisterOrrery()
 end)

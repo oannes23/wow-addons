@@ -1,7 +1,8 @@
 -- Planner (SPEC D-001, D-002): the cheapest expected-cost route from the current skill to a target, over the
 -- pipeline's ladder (ns.LADDER, Data/Ladder.lua). Pure: no frames, no events; the caller passes a context:
 --   ctx = { houses = {114, 117}, learned = {[spell] = true}, trainer = {[spell] = {skill = N}}, vendor = {[item] = copper},
---           deSkill = N or nil (Enchanting skill: disenchanting and fodder allowed), includeTrainer = bool }
+--           deSkill = N or nil (Enchanting skill: disenchanting and fodder allowed), includeTrainer = bool,
+--           exits = { ah = bool, de = bool, vendor = bool } or nil (D-017: which exits a product may take; nil = all) }
 local _, ns = ...
 
 local floor, max, min, ceil, ipairs, pairs, type, format = math.floor, math.max, math.min, math.ceil, ipairs, pairs, type, string.format
@@ -13,6 +14,7 @@ Planner.DISENCHANT = 13262
 Planner.PASSES = 2       -- plan, reprice reagents at the planned quantities, plan again
 Planner.FIRST_GUESS = 10 -- crafts per recipe assumed on the first pass (prices at depth for ~10 crafts)
 Planner.DAY_CRAFTS = 100 -- the Profit view never plans more crafts a day than this (D-006)
+Planner.OPTIONS = 3      -- recipes offered per route step, the planned one included (D-014)
 
 function Planner.Data() return ns.LADDER end
 
@@ -170,15 +172,19 @@ function Planner.UnitPrice(ctx, id, q)
   return cost / max(1, q or 1), top.src, top.house, top.via, short
 end
 
--- Value per unit of `qty` units of an output (D-005). Each house's AH takes at most its demand cap (c<h>: about
--- three days of sales) at its net-of-cut price (a<h>), best house first; every other unit goes at the floor: the
--- disenchant value (d<h>, only for an enchanter, and never for no-disenchant items: the pipeline leaves d out) or
--- the vendor price.
--- Floor value per unit of an output: vendor, or (for an enchanter) the best disenchant value. Returns value, how
--- ("vendor" | "de").
+-- Is exit `k` ("ah" | "de" | "vendor") switched on (D-017)? A missing table or key reads as on.
+local function ExitOn(ctx, k)
+  local ex = ctx.exits
+  return not (type(ex) == "table" and ex[k] == false)
+end
+Planner.ExitOn = ExitOn
+
+-- Floor value per unit of an output: vendor, or (for an enchanter) the best disenchant value, among the exits switched
+-- on (D-017). Returns value, how ("vendor" | "de" | "none": no exit left, the product is worth nothing to the plan).
 function Planner.Floor(ctx, it)
-  local v, how = it.vs or 0, "vendor"
-  if ctx.deSkill then
+  local v, how = 0, "none"
+  if ExitOn(ctx, "vendor") then v, how = it.vs or 0, "vendor" end
+  if ctx.deSkill and ExitOn(ctx, "de") then
     for _, h in ipairs(Houses(ctx)) do
       local d = it["d" .. h]
       if d and d > v then v, how = d, "de" end
@@ -188,9 +194,10 @@ function Planner.Floor(ctx, it)
 end
 
 -- AH exits of an output, best price first: { { h, a, c }, ... } (a: net per unit; c: units absorbed, D-005). A
--- bind-on-pickup output has none: the pipeline leaves a/c out (D-008).
+-- bind-on-pickup output has none: the pipeline leaves a/c out (D-008). None when the AH exit is off (D-017).
 local function AHExits(ctx, it)
   local ah = {}
+  if not ExitOn(ctx, "ah") then return ah end
   for _, h in ipairs(Houses(ctx)) do
     local a, c = it["a" .. h], it["c" .. h]
     if a and c and c > 0 then ah[#ah + 1] = { h = h, a = a, c = c } end
@@ -202,20 +209,60 @@ local function AHExits(ctx, it)
   return ah
 end
 
-function Planner.Exit(ctx, id, qty)
+-- Where `qty` units of an output go (D-005, D-016): each house's AH takes at most its demand cap (c<h>: your share of
+-- a few days of sales) at its net price (a<h>), best house first while it beats the floor; every other unit goes at
+-- the floor (Floor). Returns sales { { how = "ah", house = h, u, v } | { how = floorHow, u, v } }, value per unit.
+-- nil when the item isn't in the ladder.
+function Planner.ExitPlan(ctx, id, qty)
   local L = Planner.Data()
   local it = id and L and L.items[id]
-  if not it then return 0 end
+  if not it then return nil end
   qty = max(1, qty or 1)
-  local floorV = Planner.Floor(ctx, it)
-  local ah = AHExits(ctx, it)
-  local left, value = qty, 0
-  for _, s in ipairs(ah) do
+  local floorV, floorHow = Planner.Floor(ctx, it)
+  local sales, left, value = {}, qty, 0
+  for _, s in ipairs(AHExits(ctx, it)) do
     if left <= 0 or s.a <= floorV then break end
     local take = min(left, s.c)
     value, left = value + take * s.a, left - take
+    sales[#sales + 1] = { how = "ah", house = s.h, u = take, v = s.a }
   end
-  return (value + left * floorV) / qty
+  if left > 0 then
+    value = value + left * floorV
+    sales[#sales + 1] = { how = floorHow, u = left, v = floorV }
+  end
+  return sales, value / qty
+end
+
+-- Value per unit of `qty` units of an output: the average of ExitPlan.
+function Planner.Exit(ctx, id, qty)
+  local _, v = Planner.ExitPlan(ctx, id, qty)
+  return v or 0
+end
+
+-- Every exit of an output for display (D-016), switched on or not: { { how = "ah", house, v, cap, on }, { how = "de",
+-- v, on, why = "no" (can't be disenchanted) | "enchanters" (you aren't one) }, { how = "vendor", v, on } }, and
+-- whether it binds on pickup. nil when the item isn't in the ladder.
+function Planner.ExitOptions(ctx, id)
+  local L = Planner.Data()
+  local it = id and L and L.items[id]
+  if not it then return nil end
+  local out = {}
+  for _, h in ipairs(Houses(ctx)) do
+    local a, c = it["a" .. h], it["c" .. h]
+    if a and c and c > 0 then out[#out + 1] = { how = "ah", house = h, v = a, cap = c, on = ExitOn(ctx, "ah") } end
+  end
+  local d
+  for _, h in ipairs(Houses(ctx)) do
+    local x = it["d" .. h]
+    if x and (not d or x > d) then d = x end
+  end
+  if d then
+    out[#out + 1] = { how = "de", v = d, on = ExitOn(ctx, "de") and ctx.deSkill ~= nil, why = (not ctx.deSkill) and "enchanters" or nil }
+  else
+    out[#out + 1] = { how = "de", v = 0, on = false, why = "no" }
+  end
+  out[#out + 1] = { how = "vendor", v = it.vs or 0, on = ExitOn(ctx, "vendor") }
+  return out, it.b ~= nil
 end
 
 -- Net cost of one craft of recipe r when making `crafts` of them: reagents at their cheapest source for the whole
@@ -445,6 +492,109 @@ function Planner.Plan(ctx, prof, from, to)
   end
   totals.reached = (#steps > 0) and steps[#steps].to or from
   return steps, totals
+end
+
+-- Is recipe r missing for this character (D-018)? nil when known (learned, learned with the profession, Disenchant for
+-- an enchanter). Otherwise { kind = "trainer" | "item" | "other", learn = skill to learn it (nil: unknown), exact =
+-- the learn skill is from a trainer scan or the recipe item, cost = trainer fee (scan), item = recipe item (ladder pi) }.
+-- "other": a trainer recipe a scanned trainer didn't list (a quest or drop, D-003).
+function Planner.Missing(ctx, spell, r)
+  if spell == Planner.DISENCHANT then return nil end
+  if (ctx.learned and ctx.learned[spell]) or r.s == "auto" then return nil end
+  if r.s == "item" then
+    return { kind = "item", learn = r.l or 1, exact = r.l ~= nil, item = r.pi }
+  end
+  local t = ctx.trainer and ctx.trainer[spell]
+  if t and type(t.skill) == "number" then
+    return { kind = "trainer", learn = t.skill, exact = true, cost = type(t.cost) == "number" and t.cost or nil }
+  end
+  local est = Planner.EstLearn(r)
+  local seen = ctx.trainerSeen and ctx.trainerSeen[r.p]
+  if seen and est <= seen then return { kind = "other", learn = r.l } end
+  return { kind = "trainer", learn = est, exact = false }
+end
+
+-- The recipe item of an item-taught recipe and where to buy it (D-018): { item, name, houses = { { house, unit,
+-- listed } } (each buying house that lists it: cheapest unit and units listed), vendor = copper (a merchant scan saw it
+-- sold) }. nil for recipes without one.
+function Planner.RecipeItem(ctx, r)
+  local L = Planner.Data()
+  local id = r.pi
+  if not (id and L) then return nil end
+  local it = L.items[id]
+  local out = { item = id, name = it and it.n, houses = {}, vendor = ctx.vendor and ctx.vendor[id] }
+  for _, h in ipairs(Houses(ctx)) do
+    local lad = it and it[h]
+    if type(lad) == "table" and #lad >= 2 then
+      out.houses[#out.houses + 1] = { house = h, unit = lad[2], listed = lad[#lad - 1] }
+    end
+  end
+  return out
+end
+
+-- Options for a route step (D-014): every recipe of `prof` craftable (Eligible) or missing but learnable (Missing:
+-- an item recipe, or a trainer recipe while trainer recipes are off) at some non-grey point of [st.from, st.to). Each
+-- is priced once at the crafts its covered points take, and scored by expected money per point over them. The planned
+-- recipe always stays, with the route's own figure. Returns up to `k` (default OPTIONS), cheapest first:
+--   { spell, r, perPt, from, to (its covered span), points, crafts, how = "known" | "learn" | "learn~" | "missing",
+--     missing = Missing() or nil, planned = bool }
+function Planner.Options(ctx, prof, st, k)
+  local L = Planner.Data()
+  local out = {}
+  if not (L and st) then return out end
+  k = k or Planner.OPTIONS
+  for spell, r in pairs(L.recipes) do
+    if r.p == prof and r.gr > st.from and (spell ~= Planner.DISENCHANT or ctx.deSkill) then
+      local miss = Planner.Missing(ctx, spell, r)
+      local ps, crafts, first, last, how = {}, 0, nil, nil, nil
+      for s = st.from, st.to - 1 do
+        local p = Planner.Chance(r, s)
+        if p > 0 then
+          local ok, h = Planner.Eligible(ctx, spell, r, s)
+          if not ok and miss and miss.kind ~= "other" and (miss.learn or math.huge) <= s then ok, h = true, "missing" end
+          if ok then
+            ps[#ps + 1] = p
+            crafts = crafts + 1 / p
+            first, last, how = first or s, s, how or h
+          end
+        end
+      end
+      if #ps > 0 then
+        local c = Planner.CraftCost(ctx, spell, r, crafts)
+        if c then
+          local total = 0
+          for _, p in ipairs(ps) do total = total + c / p end
+          local o = { spell = spell, r = r, perPt = total / #ps, from = first, to = last + 1, points = #ps, crafts = crafts,
+                      how = how, missing = miss, planned = spell == st.spell }
+          if o.planned then
+            o.perPt = st.cost / max(1, st.to - st.from)
+            o.from, o.to, o.points, o.crafts, o.how = st.from, st.to, st.to - st.from, st.crafts, st.how
+          end
+          out[#out + 1] = o
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if math.abs(a.perPt - b.perPt) > 1e-9 then return a.perPt < b.perPt end
+    if a.points ~= b.points then return a.points > b.points end
+    return a.spell < b.spell
+  end)
+  local top, hasPlanned = {}, false
+  for i = 1, min(k, #out) do
+    top[i] = out[i]
+    hasPlanned = hasPlanned or out[i].planned
+  end
+  if not hasPlanned then
+    for i = k + 1, #out do
+      if out[i].planned then
+        top[min(k, #top + 1)] = out[i]
+        table.sort(top, function(a, b) return a.perPt < b.perPt end)
+        break
+      end
+    end
+  end
+  return top
 end
 
 -- What to buy for a step: per reagent, units needed (ceil of crafts x qty) minus what `have(id)` still covers after

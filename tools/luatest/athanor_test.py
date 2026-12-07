@@ -19,7 +19,7 @@ from pathlib import Path
 import lupa.lua51 as lua51
 
 ROOT = Path(__file__).resolve().parents[2] / "addons" / "Athanor"
-FILES = ["Locales/enUS.lua", "Planner.lua", "Scan.lua", "Core.lua", "Panel.lua"]
+FILES = ["Locales/enUS.lua", "Planner.lua", "Scan.lua", "Core.lua", "Panel.lua", "PolestarLink.lua"]
 
 MOCK = r"""
 format = string.format
@@ -135,7 +135,7 @@ local _, ns = ...
 ns.LADDER = {
   generated = "g", build = "1.60.1.70959", houses = { 114, 117 }, demandDays = 3,
   prices = { [114] = "2026-11-20T05:00:00Z", [117] = "2026-11-19T08:00:00Z" },
-  professions = { [333] = "Enchanting", [197] = "Tailoring", [171] = "Alchemy" },
+  professions = { [333] = "Enchanting", [197] = "Tailoring", [171] = "Alchemy", [164] = "Blacksmithing" },
   de = { [114] = { 3, 500, 900, 1, 5, 800, 901, 25 }, [117] = { 1, 50, 902, 100 } },
   recipes = {
     [7421] = { p = 333, n = "Runed Copper Rod", y = 5, g = 7, gr = 10, s = "auto", l = 1, o = 6218, q = 1, r = { 6217, 1, 247786, 1 } },
@@ -151,6 +151,12 @@ ns.LADDER = {
     [2330] = { p = 171, n = "Minor Healing Potion", y = 55, g = 65, gr = 75, s = "auto", l = 1, o = 118, q = 2, r = { 2447, 1, 765, 1, 3371, 1 } },
     [2331] = { p = 171, n = "Unknown Elixir", y = 55, g = 65, gr = 75, s = "trainer", o = 118, q = 5, r = { 3371, 1 } },
     [9998] = { p = 171, n = "Bound Elixir", y = 1, g = 5, gr = 10, s = "auto", l = 1, o = 9000, q = 1, r = { 3371, 1 } },
+    -- Blacksmithing 164 (0.4.0: options, exit switches, missing recipes, Polestar). Stone profits only through the AH.
+    [20001] = { p = 164, n = "Rough Grinding Stone", y = 15, g = 20, gr = 25, s = "auto", l = 1, o = 30001, q = 1, r = { 30002, 2 } },
+    [20002] = { p = 164, n = "Copper Chain", y = 15, g = 20, gr = 25, s = "auto", l = 1, o = 30003, q = 1, r = { 30004, 1 } },
+    [20003] = { p = 164, n = "Heavy Grinding Stone", y = 15, g = 20, gr = 25, s = "item", l = 10, pi = 30005, o = 30006, q = 1, r = { 30002, 1 } },
+    [20004] = { p = 164, n = "Bronze Thing", y = 15, g = 20, gr = 25, s = "trainer", o = 30007, q = 1, r = { 30004, 2 } },
+    [20005] = { p = 164, n = "Far Plans", y = 40, g = 50, gr = 60, s = "item", l = 40, pi = 30008, r = { 30004, 1 } },
   },
   items = {
     [6217] = { n = "Copper Rod", v = 124, [114] = { 1, 60 } },        -- vendor item also on the AH: never buy it there
@@ -173,14 +179,25 @@ ns.LADDER = {
     [3371] = { n = "Empty Vial", v = 4 },
     [118] = { n = "Minor Healing Potion", vs = 5, a114 = 20, c114 = 30, a117 = 16, c117 = 45, a116 = 99, c116 = 99 },
     [9000] = { n = "Bound Elixir", vs = 10, b = 1 },
+    [30001] = { n = "Rough Grinding Stone", vs = 1, a114 = 40, c114 = 500 },
+    [30002] = { n = "Rough Stone", [114] = { 100, 10 } },
+    [30003] = { n = "Copper Chain", vs = 5 },
+    [30004] = { n = "Copper Bar", [114] = { 100, 12 } },
+    [30005] = { n = "Plans: Heavy Grinding Stone", [114] = { 2, 12000 }, [117] = { 1, 9000 } },
+    [30006] = { n = "Heavy Grinding Stone", vs = 50, d114 = 70 },
+    [30007] = { n = "Bronze Thing" },
+    [30008] = { n = "Plans: Far" },
   },
 }
 """
 
 
-def boot(with_ladder=True):
+def boot(with_ladder=True, before=None):
+    """`before`: Lua run after the mocks and before the addon (a Polestar mock, saved AthanorDB)."""
     rt = lua51.LuaRuntime(unpack_returned_tuples=True)
     rt.execute(MOCK)
+    if before:
+        rt.execute(before)
     g = rt.globals()
     ns = rt.table()
     if with_ladder:
@@ -813,8 +830,9 @@ def test_orrery_menu_runs_the_slash_paths():
     regs = list(g.REG.values())
     assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Athanor"
     opts = {o.label: o for o in regs[0].spec.options.values()}
-    assert list(opts) == ["Panel", "View", "Buying at", "Plan with trainer recipes", "Plan to your skill cap",
-                          "Print cooldowns"], list(opts)
+    assert list(opts) == ["Panel", "View", "Buying at", "Plan with trainer recipes", "Sell products at the AH",
+                          "Disenchant products", "Sell products to vendors", "Plan to your skill cap",
+                          "Print cooldowns"], list(opts)  # no "Route in Polestar" without Polestar (D-020)
     db = ns.db
     assert opts["Panel"].get() is True and opts["View"].get() == "route" and opts["Buying at"].get() == "both"
     opts["Panel"].set(False)
@@ -877,12 +895,337 @@ def test_generated_ladder_smoke():
         steps, _ = ns.Planner.Plan(c, prof, 1, 300)
         for e in ns.Panel.ShoppingList(c, steps, have, 9).values():
             assert e.qty > 0 and e.src in ("ah", "de", "vendor") and e.house in (None, 114, 117)
+    # 0.4.0 options, exits and detail text on the real ladder (D-014/D-016/D-018): no errors, and timed
+    import time
+    t0, nopt, nmiss, npi = time.perf_counter(), 0, 0, 0
+    for prof in (333, 197, 171, 164, 165, 202, 186, 185, 129):
+        learned = rt.table_from({k: True for k, r in Ld.recipes.items() if r.p == prof and r.s == "auto"})
+        c = ctx(rt, learned=learned, deSkill=300 if prof == 333 else None)
+        steps, _ = ns.Planner.Plan(c, prof, 1, 300)
+        for i in range(1, min(len(steps), 9) + 1):
+            ns.Panel.StepExtra(c, prof, steps[i])
+            lines, _ = ns.Panel.DetailLines(c, prof, steps[i])
+            nopt += 1
+            nmiss += sum(1 for t in lines.values() if ": recipe " in t)
+    npi = sum(1 for r in Ld.recipes.values() if r.pi)
+    dt = time.perf_counter() - t0
+    print(f"generated ladder: options+detail for {nopt} steps in {dt:.2f}s; {nmiss} recipe-item lines; {npi} recipes carry pi")
     for k, r in Ld.recipes.items():
         if r.cd:
             ns.Planner.OneCraft(ctx(rt), r)  # must not raise; nil when unpriceable
             ncd += 1
     assert ncd > 0
     print(f"generated ladder: {nprof} profitable recipes across professions, {ncd} cooldown recipes")
+
+
+# ---- 0.4.0: exit switches (D-017), options (D-014), exits display (D-016), missing recipes (D-018), Polestar (D-019/20)
+
+def bs_state(g, rt, skill=15):
+    g.prof.child = rt.table_from({"professionID": 164, "skillLevel": skill, "maxSkillLevel": 75})
+    g.prof.base = rt.table_from({"professionID": 164, "skillLevel": skill, "maxSkillLevel": 75})
+    g.recipes = rt.eval("{ [20001] = { learned = true }, [20002] = { learned = true } }")
+
+
+def open_panel(g):
+    for fn in list(g.loadedCallbacks.values()):
+        fn()
+    g.ProfessionsFrame.shown = True
+    g.ProfessionsFrame.hooks.OnShow()
+
+
+def test_exit_switches_change_value_route_and_profit():
+    rt, ns, g = boot()
+    P = ns.Planner
+    off = lambda **kw: rt.table_from({k: v for k, v in kw.items()})  # noqa: E731
+    # Linen Cloak: Blackwater 90 (3), Horde 50 (100), vendor 20, DE 35 (enchanters)
+    assert P.Exit(ctx(rt, exits=off(ah=False)), 2569, 10) == 20                      # AH off: vendor only
+    assert P.Exit(ctx(rt, exits=off(ah=False), deSkill=50), 2569, 10) == 35          # an enchanter: DE beats vendor
+    assert P.Exit(ctx(rt, exits=off(ah=False, de=False), deSkill=50), 2569, 10) == 20
+    assert P.Exit(ctx(rt, exits=off(ah=False, vendor=False)), 2569, 10) == 0         # nothing left: worth nothing
+    assert P.Floor(ctx(rt, exits=off(vendor=False)), ns.LADDER["items"][2569])[1] == "none"
+    sales, each = P.ExitPlan(ctx(rt), 2569, 10)
+    assert [(x.how, x.house, x.u, x.v) for x in sales.values()] == [("ah", 117, 3, 90), ("ah", 114, 7, 50)] and each == P.Exit(ctx(rt), 2569, 10)
+    # the route: Rough Grinding Stone profits only through the AH (2 x 10 - 40 = -20); AH off -> 2 x 10 - 1 = 19 > chain 12 - 5
+    out, _ = steps_of(rt, ns, ctx(rt, learned=rt.table_from({20001: True, 20002: True}), includeTrainer=False), 164, 15, 25)
+    assert out[0][0] == "Rough Grinding Stone", out
+    out2, _ = steps_of(rt, ns, ctx(rt, learned=rt.table_from({20001: True, 20002: True}), includeTrainer=False,
+                                    exits=off(ah=False)), 164, 15, 25)
+    assert out2[0][0] == "Copper Chain", out2
+    # profit (D-006) and a cooldown's value (D-009) follow the switches
+    c = ctx(rt, learned=rt.table_from({2330: True}))
+    v = P.Value(c, 2330, ns.LADDER.recipes[2330])
+    assert v and v.bound
+    v2 = P.Value(ctx(rt, learned=rt.table_from({2330: True}), exits=off(ah=False)), 2330, ns.LADDER.recipes[2330])
+    assert v2 is None or not v2.bound
+    assert P.OneCraft(ctx(rt, exits=off(ah=False)), ns.LADDER.recipes[18560])[0] == -1800  # Mooncloth: no vendor price, AH off
+
+
+def test_exit_switch_commands_persist_and_show():
+    rt, ns, g = boot(before="AthanorDB = { exits = { ah = false } }")
+    db = ns.db
+    assert db.exits.ah is False and db.exits.de is True and db.exits.vendor is True  # missing keys filled on
+    g.SlashCmdList.ATHANOR("exit ah on")
+    assert db.exits.ah is True and "auction house on" in printed_last(g)
+    g.SlashCmdList.ATHANOR("exit vendor off")
+    assert db.exits.vendor is False and "vendor off" in printed_last(g)
+    g.SlashCmdList.ATHANOR("exit bogus off")
+    g.SlashCmdList.ATHANOR("exit de maybe")
+    assert db.exits.de is True and "exit ah|de|vendor" in printed_last(g)  # usage, nothing changed
+    g.SlashCmdList.ATHANOR("exit")
+    assert "vendor off" in printed_last(g)
+    opts = {o.label: o for o in list(g.REG.values())[0].spec.options.values()}
+    assert opts["Sell products to vendors"].get() is False
+    opts["Sell products at the AH"].set(False)
+    assert db.exits.ah is False and opts["Sell products at the AH"].get() is False
+    opts["Disenchant products"].set(False)
+    assert db.exits.de is False and "products are worth nothing" in printed_last(g)
+    opts["Sell products to vendors"].set(True)
+    assert db.exits.vendor is True
+    assert ns.Context(None).exits.ah is False  # the planner context carries them
+    bs_state(g, rt)
+    open_panel(g)
+    assert "exits: vendor" in ns.Panel.frame.h3.text, ns.Panel.frame.h3.text
+    g.SlashCmdList.ATHANOR("exit ah on")
+    g.SlashCmdList.ATHANOR("exit de on")
+    assert "exits:" not in ns.Panel.frame.h3.text
+
+
+def test_missing_and_recipe_item():
+    rt, ns, g = boot()
+    P, Ld = ns.Planner, ns.LADDER
+    c = ctx(rt)
+    assert P.Missing(c, 20001, Ld.recipes[20001]) is None                              # auto
+    assert P.Missing(ctx(rt, learned=rt.table_from({20004: True})), 20004, Ld.recipes[20004]) is None
+    m = P.Missing(c, 20003, Ld.recipes[20003])
+    assert (m.kind, m.learn, m.exact, m.item) == ("item", 10, True, 30005)
+    m = P.Missing(c, 20004, Ld.recipes[20004])
+    assert (m.kind, m.learn, m.exact) == ("trainer", 5, False)                        # estimated (D-003)
+    m = P.Missing(ctx(rt, trainer=rt.table_from({20004: rt.table_from({"skill": 20, "cost": 500})})), 20004, Ld.recipes[20004])
+    assert (m.kind, m.learn, m.exact, m.cost) == ("trainer", 20, True, 500)
+    m = P.Missing(ctx(rt, trainerSeen=rt.table_from({164: 50})), 20004, Ld.recipes[20004])
+    assert m.kind == "other"                                                          # a trainer up to 50 didn't list it
+    assert P.Missing(ctx(rt, deSkill=1), 13262, Ld.recipes[13262]) is None
+    ri = P.RecipeItem(c, Ld.recipes[20003])
+    assert ri.item == 30005 and ri.name == "Plans: Heavy Grinding Stone"
+    assert [(h.house, h.unit, h.listed) for h in ri.houses.values()] == [(114, 12000, 2), (117, 9000, 1)]
+    ri = P.RecipeItem(ctx(rt, houses=rt.table(114), vendor=rt.table_from({30005: 4000})), Ld.recipes[20003])
+    assert len(ri.houses) == 1 and ri.vendor == 4000
+    assert P.RecipeItem(c, Ld.recipes[20001]) is None                                  # no recipe item: nil
+    ri = P.RecipeItem(c, Ld.recipes[20005])
+    assert ri.item == 30008 and len(ri.houses) == 0                                   # unlisted: name only
+
+
+def test_options_per_step():
+    rt, ns, g = boot()
+    P = ns.Planner
+    c = ctx(rt, learned=rt.table_from({20001: True, 20002: True}))
+    steps, _ = P.Plan(c, 164, 15, 25)
+    st = steps[1]
+    assert st.r.n == "Rough Grinding Stone" and st.to == 25  # the item recipe (Heavy) is never planned (D-018)
+    opts = list(P.Options(c, 164, st).values())
+    names = [(o.r.n, o.how, o.planned) for o in opts]
+    # Heavy Grinding Stone (missing, cheapest: 10 - 50 = -40 per craft), the planned stone, then Copper Chain (12 - 5)
+    assert names == [("Heavy Grinding Stone", "missing", False), ("Rough Grinding Stone", "known", True),
+                     ("Copper Chain", "known", False)], names
+    assert opts[1].perPt == st.cost / 10 and opts[0].missing.kind == "item" and opts[0].perPt < opts[1].perPt
+    chain = opts[2]
+    want = sum(7 / (1 if s < 15 else (25 - s) / 10) for s in range(15, 25)) / 10
+    assert abs(chain.perPt - want) < 1e-6 and (chain["from"], chain.to, chain.points) == (15, 25, 10)
+    # k = 1 keeps the planned recipe even when another is cheaper
+    one = list(P.Options(c, 164, st, 1).values())
+    assert [o.r.n for o in one] == ["Rough Grinding Stone"]
+    # a band that starts below an item recipe's learn skill: covered from it on ("from N")
+    st2 = rt.table_from({"spell": 20001, "r": ns.LADDER.recipes[20001], "from": 5, "to": 20, "crafts": 15, "cost": 150, "how": "known"})
+    heavy = [o for o in P.Options(c, 164, st2, 5).values() if o.spell == 20003][0]
+    assert heavy["from"] == 10 and heavy.to == 20 and heavy.points == 10
+
+
+def test_route_rows_detail_and_source_text():
+    rt, ns, g = boot()
+    bs_state(g, rt)
+    g.C_TradeSkillUI.GetRecipeSourceText = rt.eval("""function(id)
+      if id == 20003 then return "Vendor: Smith|nZone: Town" end
+      if id == 20004 then return SECRET_S end
+      error("not this profession") end""")
+    open_panel(g)
+    f = ns.Panel.frame
+    row = f.steps[1]
+    assert "Rough Grinding Stone" in row.a.text and "/pt" in row.a.text and row.a.text.index("/pt") < row.a.text.index("Rough")
+    assert "+" in row.a.text  # the stone earns: green "+…/pt" (D-015)
+    assert "sells: Horde" in row.c.text and "or: Heavy Grinding Stone" in row.c.text and "(recipe)" in row.c.text, row.c.text
+    assert "avg" in f.h2.text, f.h2.text
+    assert "? on a step" in f.detail[1].text and not f.guide.shown
+    row.more.scripts.OnClick()
+    assert ns.Panel.selected == 1
+    lines = [f.detail[i].text for i in range(1, 12)]
+    text = "\n".join(lines)
+    assert lines[0].startswith("Step 15→25 · Rough Grinding Stone"), lines
+    assert "exits of Rough Grinding Stone: Horde 40c (≤500) · disenchant: no · vendor 1c" in text, text
+    assert "Plan sells 30: Horde 30 → ~40c each" in text, text  # 29.3 expected crafts at yellow → 30
+    assert "Options for 15→25 (cost per point):" in text and "(planned)" in text
+    assert "Heavy Grinding Stone: recipe Plans: Heavy Grinding Stone · Horde 1g 20s (2 listed) · Blackwater 90s (1 listed)" in text, text
+    assert "from: Vendor: Smith · Zone: Town" in text
+    assert "Polestar:" not in text and not f.guide.shown        # no Polestar: no line, no button
+    assert not f.star.shown
+    row.more.scripts.OnClick()
+    assert ns.Panel.selected is None and "? on a step" in f.detail[1].text
+    # the secret / erroring source text reads as nothing (P-017); a trainer recipe's line names the trainer
+    assert ns.Scan.SourceText(20004) is None and ns.Scan.SourceText(20001) is None
+    o = rt.table_from({"spell": 20004, "r": ns.LADDER.recipes[20004], "how": "missing",
+                       "missing": ns.Planner.Missing(ns.Context(ns.Scan.State()), 20004, ns.LADDER.recipes[20004])})
+    lines2 = list(ns.Panel.SourceLines(ns.Context(ns.Scan.State()), o)[0].values())
+    assert lines2 == ["Bronze Thing: learn at trainer: ~5 (estimated)"], lines2
+    # a ladder from before pipeline D-029 (no pi): the recipe is named, nothing is priced as "none"
+    ns.LADDER.recipes[20003].pi = None
+    o3 = rt.table_from({"spell": 20003, "r": ns.LADDER.recipes[20003], "how": "missing",
+                        "missing": ns.Planner.Missing(ns.Context(ns.Scan.State()), 20003, ns.LADDER.recipes[20003])})
+    lines3, item3 = ns.Panel.SourceLines(ns.Context(ns.Scan.State()), o3)
+    assert list(lines3.values()) == ["Heavy Grinding Stone: taught by a recipe item", "   from: Vendor: Smith · Zone: Town"] and item3 is None
+    # an enchanter's exit line and a switched-off vendor
+    ns.db.exits.vendor = False
+    t = ns.Panel.ExitsText(ctx(rt, deSkill=50, exits=ns.db.exits), 30006)
+    assert t == "exits of Heavy Grinding Stone: disenchant 70c · vendor 50c (off)", t
+    t = ns.Panel.ExitsText(ctx(rt), 30006)
+    assert "disenchant 70c (enchanters)" in t, t
+    # the shopping list (D-010) is still written, unchanged in shape
+    assert ns.db.shopping.prof == 164 and all(set(e.keys()) <= {"id", "qty", "house", "src", "via"} for e in ns.db.shopping["items"].values())
+
+
+POLESTAR = r"""
+psCalls = {}
+psPlanners = {}
+psMode = "ok"   -- "ok" | "error" | "drop"
+local function log(...) psCalls[#psCalls + 1] = table.concat({ ... }, " ") end
+C_Map = { GetMapInfo = function(m) if m == 1429 then return { name = "Elwynn Forest" } end if m == 1436 then return { name = "Westfall" } end end }
+Polestar = {
+  API = { version = PSVERSION or 1,
+          ReplaceSteps = function(id, steps) log("replace", id, #steps) if psReplace then return psReplace(id, steps) end return true end },
+  Lookup = {
+    RegisterPlanner = function(kind, build) log("planner", kind) psPlanners[kind] = build end,
+    BuildGuide = function(kind, id)
+      log("build", kind, tostring(id))
+      if psMode == "error" then error("boom") end
+      if psPlanners[kind] then
+        local g, why = psPlanners[kind](id)
+        if not g then return nil, why end
+        g.id = "lookup/" .. kind .. "/" .. tostring(id)
+        return g
+      end
+      if kind ~= "recipe" or id ~= 30005 then return nil, "unknown" end
+      if psMode == "drop" then
+        return { id = "lookup/recipe/30005", steps = {
+          { title = "NPC-B", note = "Drop chance 12%", goals = { { t = "kill", target = "NPC-B", npc = 7, map = 1436 },
+                                                          { t = "collect", item = 30005, itemName = "Plans" } } } } }
+      end
+      return { id = "lookup/recipe/30005", title = "Plans", steps = {
+        { title = "Walk", goals = { { t = "goto", map = 1429, x = 1, y = 2 } } },
+        { title = "NPC-A", goals = { { t = "goto", map = 1429, x = 3, y = 4 },
+                                           { t = "buy", item = 30005, itemName = "Plans", npc = 9, npcName = "NPC-A", map = 1429 } } } } }
+    end,
+  },
+  RegisterGuide = function(g) log("register", g.id) if psRegister then return psRegister(g) end return true end,
+  Engine = { SetGuide = function(id) log("set", id) return true end },
+}
+"""
+
+
+def ps_calls(g):
+    return list(g.psCalls.values())
+
+
+def test_polestar_absent_and_version_mismatch():
+    for before in (None, "PSVERSION = 2\n" + POLESTAR):
+        rt, ns, g = boot(before=before)
+        S = ns.Star
+        assert not S.Available() and S.SourceOf(30005) is None
+        ok, why = S.GuideMe(30005)
+        assert ok is False and why == "absent" and "isn't loaded" in printed_last(g)
+        S.ShowRoute()
+        assert "isn't loaded" in printed_last(g)
+        if before:
+            assert ps_calls(g) == []                     # a version-2 API is never called
+        labels = [o.label for o in list(g.REG.values())[0].spec.options.values()]
+        assert "Route in Polestar" not in labels
+
+
+def test_polestar_present_guide_me_source_and_route():
+    rt, ns, g = boot(before=POLESTAR)
+    S = ns.Star
+    assert S.Available() and ps_calls(g) == ["planner athanor"]   # registered at load (D-020)
+    labels = [o.label for o in list(g.REG.values())[0].spec.options.values()]
+    assert labels[-1] == "Route in Polestar"
+    assert S.SourceOf(30005) == "vendor NPC-A (Elwynn Forest)"
+    n = len(ps_calls(g))
+    assert S.SourceOf(30005) == "vendor NPC-A (Elwynn Forest)" and len(ps_calls(g)) == n   # cached per session
+    assert S.SourceOf(424242) is None                                                              # Polestar: unknown
+    ok = S.GuideMe(30005)
+    assert ok is True and ps_calls(g)[-2:] == ["register lookup/recipe/30005", "set lookup/recipe/30005"], ps_calls(g)
+    assert "guiding you to Plans: Heavy Grinding Stone" in printed_last(g)
+    assert S.GuideMe(424242)[0] is False and "no guide" in printed_last(g) and "(unknown)" in printed_last(g)
+    # the detail pane names Polestar's source and shows Guide me; the click opens the guide
+    bs_state(g, rt)
+    open_panel(g)
+    f = ns.Panel.frame
+    assert f.star.shown
+    f.steps[1].more.scripts.OnClick()
+    text = "\n".join(f.detail[i].text for i in range(1, 12))
+    assert "Polestar: vendor NPC-A (Elwynn Forest)" in text, text
+    assert f.guide.shown and ns.Panel.guideItem == 30005
+    f.guide.scripts.OnClick()
+    assert ps_calls(g)[-1] == "set lookup/recipe/30005"
+    # the route as a guide: build from the remembered state, register, open; then ReplaceSteps only when it changes
+    f.star.scripts.OnClick()
+    assert ps_calls(g)[-3:] == ["build athanor 164", "register lookup/athanor/164", "set lookup/athanor/164"], ps_calls(g)
+    assert S.routeId == "lookup/athanor/164" and "route is open" in printed_last(g)
+    guide, why = g.psPlanners.athanor(164)
+    assert why is None
+    st1 = guide.steps[1]
+    goals = [(x.t, x.spell, x.item, x.count, x.untilSkill, x.optional) for x in st1.goals.values()]
+    assert goals[0] == ("buy", None, 30002, 60, None, True) and goals[-1] == ("craft", 20001, 30001, 30, 25, None), goals
+    assert guide.title == "Athanor: Blacksmithing" and "per skill point" in st1.note
+    assert g.psPlanners.athanor(333) == (None, "open your profession window")   # no route of that profession yet
+    n = len(ps_calls(g))
+    ns.Panel.Refresh()
+    assert len(ps_calls(g)) == n                                  # same route: nothing sent
+    g.bags = rt.table_from({30002: 100})  # all 60 stones in the bags
+    bagframe = [fr for fr in g.frames.values() if fr.ev["BAG_UPDATE_DELAYED"]][0]
+    bagframe.scripts.OnEvent(None, "BAG_UPDATE_DELAYED")
+    assert ps_calls(g)[-1] == "replace lookup/athanor/164 1", ps_calls(g)   # the buy goal went: new steps sent
+    rt.execute('psReplace = function() return false, "unknown guide" end')
+    g.bags = rt.table()
+    bagframe.scripts.OnEvent(None, "BAG_UPDATE_DELAYED")
+    assert S.routeId is None                                       # the player closed it: forgotten
+    n = len(ps_calls(g))
+    bagframe.scripts.OnEvent(None, "BAG_UPDATE_DELAYED")
+    assert len(ps_calls(g)) == n
+    # the drop shape
+    rt2, ns2, g2 = boot(before=POLESTAR + '\npsMode = "drop"')
+    assert ns2.Star.SourceOf(30005) == "drop NPC-B (Westfall) · Drop chance 12%"
+
+
+def test_polestar_errors_are_contained():
+    rt, ns, g = boot(before=POLESTAR + '\npsMode = "error"\npsRegister = function() return false, "no steps" end')
+    S = ns.Star
+    assert S.SourceOf(30005) is None
+    assert S.GuideMe(30005)[0] is False and "(error)" in printed_last(g)
+    rt.execute('psMode = "ok"')
+    assert S.SourceOf(30005) is None                                # a failed build is cached as nothing this session
+    ok, why = S.GuideMe(30005)
+    assert ok is False and why == "no steps" and "refused" in printed_last(g)
+    # our planner never raises into Polestar, even when the panel is gone
+    build = g.psPlanners.athanor
+    saved = ns.Panel
+    ns.Panel = rt.eval("setmetatable({}, { __index = function() error('gone') end })")
+    assert build(164)[0] is None
+    ns.Panel = saved
+    # an API table that raises on access reads as absent
+    rt3, ns3, g3 = boot(before="Polestar = setmetatable({}, { __index = function() error('nope') end })")
+    assert not ns3.Star.Available() and ns3.Star.SourceOf(30005) is None
+    # RegisterPlanner raising: Init fails quietly, ShowRoute says so
+    rt4, ns4, g4 = boot(before=POLESTAR + "\nPolestar.Lookup.RegisterPlanner = function() error('x') end")
+    assert ns4.Star.Init() is False
+    ns4.Star.ShowRoute()
+    assert "refused Athanor's route planner" in printed_last(g4)
 
 
 def main():
@@ -911,6 +1254,14 @@ def main():
     test_shopping_list_end_to_end_through_wuwei_shop()
     test_panel_views_and_shopping_write()
     test_orrery_menu_runs_the_slash_paths()
+    test_exit_switches_change_value_route_and_profit()
+    test_exit_switch_commands_persist_and_show()
+    test_missing_and_recipe_item()
+    test_options_per_step()
+    test_route_rows_detail_and_source_text()
+    test_polestar_absent_and_version_mismatch()
+    test_polestar_present_guide_me_source_and_route()
+    test_polestar_errors_are_contained()
     test_generated_ladder_smoke()
     print("Athanor harness: OK")
 

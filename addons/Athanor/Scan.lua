@@ -84,6 +84,27 @@ function Scan.State()
            enchanting = enchanting, name = Ladder().professions[prof], foreign = Scan.Foreign() }
 end
 
+-- Where an unlearned recipe comes from, in the game's words (D-018): C_TradeSkillUI.GetRecipeSourceText, what Blizzard's
+-- "unlearned recipe" tooltip shows (Blizzard_ProfessionsRecipeSchematicForm.lua:640). Undocumented (P-009): feature-
+-- detected, pcalled, secret-tested first (P-017); line breaks folded to " · ". An answer is cached per recipe for the
+-- session; a miss is asked again next time (the client may answer only while the recipe's profession is open).
+local sourceCache = {}
+function Scan.SourceText(spell)
+  if type(spell) ~= "number" then return nil end
+  if sourceCache[spell] then return sourceCache[spell] end
+  local T = C_TradeSkillUI
+  local f = T and T.GetRecipeSourceText
+  local text
+  if f then
+    local ok, v = pcall(f, spell)
+    if ok and not (issecretvalue and issecretvalue(v)) and type(v) == "string" and v ~= "" then
+      text = v:gsub("|n", " · "):gsub("\n", " · ")
+    end
+  end
+  sourceCache[spell] = text
+  return text
+end
+
 -- Trainer: map each service to a recipe by name within the trainer's profession; keep its learn skill and cost.
 function Scan.Trainer()
   local Ld, db = Ladder(), ns.db

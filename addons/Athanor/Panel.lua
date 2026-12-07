@@ -11,7 +11,7 @@ local format, floor, ceil, ipairs, pairs, type, max, min = string.format, math.f
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH, TOP, STEP_H, MAX_STEPS = 360, 80, 34, 9
+local WIDTH, TOP, STEP_H, MAX_STEPS, DETAIL_LINES, LINE_H = 420, 80, 46, 9, 11, 13
 local VIEWS = { "route", "profit", "cooldowns" }
 local VIEW_LABEL = { route = "Route", profit = "Profit", cooldowns = "Cooldowns" }
 local HOUSE = { [114] = "Horde", [117] = "Blackwater" }
@@ -45,14 +45,32 @@ end
 
 local function Have(id) return C_Item.GetItemCount(id, true) or 0 end
 
+-- Cost per point text (D-015): gold for a cost, green with + for a profit.
+local function PerPoint(c)
+  if c < 0 then return format("|cff40c040+%s/pt|r", Money(-c)) end
+  return format("|cffffd100%s/pt|r", Money(c))
+end
+Panel.PerPoint = PerPoint
+
+local function HouseName(h) return L[HOUSE[h]] or tostring(h) end
+
 -- One step's two text lines (pure; tests call it).
 function Panel.StepText(ctx, st, used)
   local P = ns.Planner
   local crafts = ceil(st.crafts - 1e-9)
   local perPt = st.cost / max(1, st.to - st.from)
-  local how = (st.how == "learn" and (" · " .. L["learn at trainer"])) or (st.how == "learn~" and (" · " .. L["learn at trainer (~level)"])) or ""
-  local line1 = format("|c%s%d→%d|r  %s  ×%d  |cffc0c0c0%s/pt|r%s", COLOUR[st.colour] or COLOUR.grey, st.from, st.to,
-    st.r.n, crafts, Money(perPt), how)
+  local how = ""
+  if st.how == "learn" then
+    local t = ctx.trainer and ctx.trainer[st.spell]
+    how = " · " .. L["learn at trainer"]
+    if t and type(t.skill) == "number" then
+      how = how .. format(" (%d%s)", t.skill, type(t.cost) == "number" and (", " .. Money(t.cost)) or "")
+    end
+  elseif st.how == "learn~" then
+    how = " · " .. L["learn at trainer (~level)"]
+  end
+  local line1 = format("|c%s%d→%d|r  %s  %s  ×%d%s", COLOUR[st.colour] or COLOUR.grey, st.from, st.to,
+    PerPoint(perPt), st.r.n, crafts, how)
   local parts = {}
   if st.spell == P.DISENCHANT then
     local Ld = ns.LADDER
@@ -77,6 +95,151 @@ function Panel.StepText(ctx, st, used)
   return line1, "   " .. table.concat(parts, " · ")
 end
 
+-- Short label of where units go: "Horde", "disenchant", "vendor", "nowhere".
+local function SaleWhere(sale)
+  if sale.how == "ah" then return HouseName(sale.house) end
+  if sale.how == "de" then return L["disenchant"] end
+  if sale.how == "vendor" then return L["vendor"] end
+  return L["nowhere"]
+end
+
+-- Units a step makes: whole crafts x output quantity.
+local function Made(st)
+  return ceil(st.crafts - 1e-9) * (st.r.q or 1)
+end
+
+-- What the plan sells a step's product for (D-016), short: "Horde 6 × 1s 2c, vendor 13 × 20c". nil for enchants.
+function Panel.SellsText(ctx, st)
+  if not st.r.o then return nil end
+  local sales = ns.Planner.ExitPlan(ctx, st.r.o, Made(st))
+  if not sales then return nil end
+  local parts = {}
+  for _, sale in ipairs(sales) do
+    parts[#parts + 1] = format("%s %s × %s", SaleWhere(sale), tostring(floor(sale.u + 0.5)), Money(sale.v))
+  end
+  return format(L["sells: %s"], table.concat(parts, ", "))
+end
+
+-- Mark of a missing option (D-018): " (learn)", " (recipe)", or "".
+local function MissingMark(o)
+  local m = o.missing
+  if not m or o.how == "known" then return "" end
+  if m.kind == "item" then return " " .. L["(recipe)"] end
+  if m.kind == "trainer" then return " " .. L["(learn)"] end
+  return ""
+end
+
+-- The row's third line (D-014, D-016): what the plan sells the product for, then the other options.
+function Panel.StepExtra(ctx, prof, st, opts)
+  opts = opts or ns.Planner.Options(ctx, prof, st)
+  local parts = {}
+  local sells = Panel.SellsText(ctx, st)
+  if sells then parts[#parts + 1] = sells end
+  local others = {}
+  for _, o in ipairs(opts) do
+    if not o.planned then others[#others + 1] = format("%s %s%s", o.r.n, PerPoint(o.perPt), MissingMark(o)) end
+  end
+  if #others > 0 then parts[#parts + 1] = L["or:"] .. " " .. table.concat(others, " · ") end
+  return "   " .. table.concat(parts, " · ")
+end
+
+-- Every exit of a product (D-016): "exits: Horde 1s 2c (≤6) · disenchant 45c · vendor 20c (off)".
+function Panel.ExitsText(ctx, id)
+  local opts, bop = ns.Planner.ExitOptions(ctx, id)
+  if not opts then return nil end
+  local parts = {}
+  for _, e in ipairs(opts) do
+    local t
+    if e.how == "ah" then t = format("%s %s (≤%d)", HouseName(e.house), Money(e.v), e.cap)
+    elseif e.how == "de" then
+      t = (e.why == "no" and L["disenchant: no"]) or (e.why == "enchanters" and format(L["disenchant %s (enchanters)"], Money(e.v)))
+        or format("%s %s", L["disenchant"], Money(e.v))
+    else t = format("%s %s", L["vendor"], Money(e.v)) end
+    local off = (e.how == "ah" and not ns.Planner.ExitOn(ctx, "ah")) or (e.how == "vendor" and not e.on)
+      or (e.how == "de" and e.why == nil and not e.on)
+    if off then t = t .. " " .. L["(off)"] end
+    parts[#parts + 1] = t
+  end
+  local name = ItemName(id)
+  return format(L["exits of %s: %s"], name, table.concat(parts, " · ")) .. (bop and (" " .. L["(BoP)"]) or "")
+end
+
+-- How to get one missing recipe (D-018, D-019): lines, and the recipe item Polestar can guide to (or nil).
+function Panel.SourceLines(ctx, o)
+  local m, r, lines = o.missing, o.r, {}
+  if not m then return lines, nil end
+  if m.kind == "trainer" then
+    if m.exact then
+      lines[1] = format(L["%s: learn at trainer: skill %d%s"], r.n, m.learn, m.cost and (", " .. Money(m.cost)) or "")
+    else
+      lines[1] = format(L["%s: learn at trainer: ~%d (estimated)"], r.n, m.learn or 0)
+    end
+    return lines, nil
+  end
+  if m.kind == "other" then
+    lines[1] = format(L["%s: not at your trainer (quest or drop)"], r.n)
+    return lines, nil
+  end
+  local ri = ns.Planner.RecipeItem(ctx, r)
+  if not ri then -- a ladder from before pipeline D-029: no recipe item to price
+    lines[1] = format(L["%s: taught by a recipe item"], r.n)
+    local text = ns.Scan and ns.Scan.SourceText and ns.Scan.SourceText(o.spell)
+    if text then lines[2] = "   " .. format(L["from: %s"], text) end
+    return lines, nil
+  end
+  local parts = {}
+  for _, h in ipairs(ctx.houses) do
+    local got
+    for _, x in ipairs(ri.houses) do
+      if x.house == h then got = format("%s %s (%d %s)", HouseName(h), Money(x.unit), x.listed, L["listed"]) end
+    end
+    parts[#parts + 1] = got or format("%s %s", HouseName(h), L["none"])
+  end
+  if ri.vendor then parts[#parts + 1] = format("%s %s", L["vendor"], Money(ri.vendor)) end
+  local name = ItemName(ri.item)
+  lines[1] = format(L["%s: recipe %s · %s"], r.n, name, table.concat(parts, " · "))
+  local text = ns.Scan and ns.Scan.SourceText and ns.Scan.SourceText(o.spell)
+  if text then lines[#lines + 1] = "   " .. format(L["from: %s"], text) end
+  local star = ns.Star and ns.Star.SourceOf(ri.item)
+  if star then lines[#lines + 1] = "   " .. format(L["Polestar: %s"], star) end
+  return lines, ri.item
+end
+
+-- The detail pane for a selected route step (pure; tests call it): lines and the recipe item Guide me opens.
+function Panel.DetailLines(ctx, prof, st)
+  local P = ns.Planner
+  local lines = {}
+  local per = st.cost / max(1, st.to - st.from)
+  lines[1] = format(L["Step %d→%d · %s · %s (expected cost per skill point)"], st.from, st.to, st.r.n, PerPoint(per))
+  if st.r.o then
+    lines[#lines + 1] = Panel.ExitsText(ctx, st.r.o)
+    local sales, each = P.ExitPlan(ctx, st.r.o, Made(st))
+    if sales then
+      local parts = {}
+      for _, sale in ipairs(sales) do parts[#parts + 1] = format("%s %s", SaleWhere(sale), tostring(floor(sale.u + 0.5))) end
+      lines[#lines + 1] = format(L["Plan sells %d: %s → ~%s each"], Made(st), table.concat(parts, ", "), Money(each))
+    end
+  end
+  local opts = P.Options(ctx, prof, st)
+  lines[#lines + 1] = format(L["Options for %d→%d (cost per point):"], st.from, st.to)
+  for i, o in ipairs(opts) do
+    local span = ""
+    if o.from > st.from then span = " " .. format(L["from %d"], o.from) end
+    if o.to < st.to then span = span .. " " .. format(L["to %d"], o.to) end
+    local tag = o.planned and (" " .. L["(planned)"]) or MissingMark(o)
+    lines[#lines + 1] = format("  %d. %s  %s%s%s", i, o.r.n, PerPoint(o.perPt), span, tag)
+  end
+  local guide
+  for _, o in ipairs(opts) do
+    if o.missing and o.how ~= "known" then
+      local more, item = Panel.SourceLines(ctx, o)
+      for _, t in ipairs(more) do lines[#lines + 1] = t end
+      guide = guide or item
+    end
+  end
+  return lines, guide
+end
+
 -- Header lines (pure).
 function Panel.HeaderText(state, steps, totals, target)
   local Ld = ns.LADDER
@@ -89,10 +252,22 @@ function Panel.HeaderText(state, steps, totals, target)
   if #steps == 0 then
     h2 = state.skill >= target and L["At the target: nothing to plan."] or L["No craftable recipe found for the next point."]
   else
-    h2 = format(L["To %d: ~%d crafts · ~%s"], totals.reached, ceil(totals.crafts - 1e-9), Money(totals.cost))
+    h2 = format(L["To %d: ~%d crafts · ~%s · %s avg"], totals.reached, ceil(totals.crafts - 1e-9), Money(totals.cost),
+      PerPoint(totals.cost / max(1, totals.reached - state.skill)))
     if totals.reached < target then h2 = h2 .. " · " .. format(L["stops at %d"], totals.reached) end
   end
-  return h1, h2, L["prices"] .. " " .. table.concat(ages, " · ")
+  return h1, h2, L["prices"] .. " " .. table.concat(ages, " · ") .. Panel.ExitsHeader()
+end
+
+-- " · exits: DE, vendor" when any exit is switched off (D-017); "" otherwise.
+function Panel.ExitsHeader()
+  local ex = ns.db and ns.db.exits
+  if type(ex) ~= "table" or (ex.ah ~= false and ex.de ~= false and ex.vendor ~= false) then return "" end
+  local on = {}
+  if ex.ah ~= false then on[#on + 1] = L["AH"] end
+  if ex.de ~= false then on[#on + 1] = L["DE"] end
+  if ex.vendor ~= false then on[#on + 1] = L["vendor"] end
+  return " · " .. format(L["exits: %s"], #on > 0 and table.concat(on, ", ") or L["none (products worth nothing)"])
 end
 
 -- Expected units of `mat` from disenchanting one `via` (the ladder's y: hundredths), or nil when unknown.
@@ -164,11 +339,13 @@ function Panel.ShopFromLast()
   if not (s and ns.LADDER and ns.db) then return end
   local ctx, steps = Panel.Compute(s)
   Panel.WriteShopping(s, ctx, steps)
+  if ns.Star then ns.Star.Update(s, ctx, steps) end
 end
 
 local function Where(house, how)
   if how == "ah" then return L[HOUSE[house]] or tostring(house) end
   if how == "de" then return L["disenchant"] end
+  if how == "none" then return L["nowhere"] end
   return L["vendor"]
 end
 
@@ -179,12 +356,14 @@ local function Duration(sec)
 end
 
 -- Rows of the views (pure; tests call them): { a = line 1, b = line 2, spell = recipe to Open or nil }.
-function Panel.RouteRows(ctx, steps)
+function Panel.RouteRows(ctx, steps, prof)
   local rows, used = {}, {}
   for i = 1, min(#steps, MAX_STEPS) do
     local st = steps[i]
     local a, b = Panel.StepText(ctx, st, used)
-    rows[i] = { a = a, b = b, spell = (st.how == "known" and st.spell ~= ns.Planner.DISENCHANT) and st.spell or nil }
+    local c = prof and Panel.StepExtra(ctx, prof, st) or ""
+    rows[i] = { a = a, b = b, c = c, step = i,
+                spell = (st.how == "known" and st.spell ~= ns.Planner.DISENCHANT) and st.spell or nil }
   end
   return rows
 end
@@ -278,7 +457,8 @@ end
 
 local function Build()
   local f = CreateFrame("Frame", "AthanorPanelFrame", UIParent) -- named for /fstack
-  f:SetSize(WIDTH, TOP + 8 + MAX_STEPS * STEP_H)
+  local detailTop = TOP + MAX_STEPS * STEP_H + 4
+  f:SetSize(WIDTH, detailTop + DETAIL_LINES * LINE_H + 30)
   f:SetFrameStrata("HIGH")
   local bg = f:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
@@ -301,12 +481,18 @@ local function Build()
     b:SetScript("OnClick", function() Panel.SetView(v) end)
     f.tabs[v] = b
   end
+  -- The route as a Polestar guide (D-020): shown only while Polestar's API answers.
+  f.star = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  f.star:SetSize(84, 20)
+  f.star:SetPoint("TOPLEFT", f, "TOPLEFT", 8 + #VIEWS * 88, -54)
+  f.star:SetText(L["Polestar"])
+  f.star:SetScript("OnClick", function() if ns.Star then ns.Star.ShowRoute() end end)
   f.steps = {}
   for i = 1, MAX_STEPS do
     local y = -(TOP + (i - 1) * STEP_H)
-    local row = { a = Text("GameFontHighlightSmall", 8, y), b = Text("GameFontDisableSmall", 8, y - 14) }
-    row.a:SetWidth(WIDTH - 70)
-    row.b:SetWidth(WIDTH - 16)
+    local row = { a = Text("GameFontHighlightSmall", 8, y), b = Text("GameFontDisableSmall", 8, y - 14),
+                  c = Text("GameFontDisableSmall", 8, y - 28) }
+    row.a:SetWidth(WIDTH - 96)
     row.button = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     row.button:SetSize(52, 18)
     row.button:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, y + 3)
@@ -314,8 +500,23 @@ local function Build()
     row.button:SetScript("OnClick", function()
       if row.spell then C_TradeSkillUI.OpenRecipe(row.spell) end
     end)
+    -- "?" selects the step for the detail pane (D-014); again closes it.
+    row.more = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    row.more:SetSize(22, 18)
+    row.more:SetPoint("TOPRIGHT", f, "TOPRIGHT", -64, y + 3)
+    row.more:SetText("?")
+    row.more:SetScript("OnClick", function() if row.step then Panel.Select(row.step) end end)
     f.steps[i] = row
   end
+  f.detail = {}
+  for i = 1, DETAIL_LINES do
+    f.detail[i] = Text(i == 1 and "GameFontHighlightSmall" or "GameFontDisableSmall", 8, -(detailTop + (i - 1) * LINE_H))
+  end
+  f.guide = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  f.guide:SetSize(84, 20)
+  f.guide:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 6)
+  f.guide:SetText(L["Guide me"])
+  f.guide:SetScript("OnClick", function() if ns.Star and Panel.guideItem then ns.Star.GuideMe(Panel.guideItem) end end)
   return f
 end
 
@@ -346,9 +547,24 @@ local function Fill(f, rows)
     local r = rows[i]
     row.a:SetText(r and r.a or "")
     row.b:SetText(r and r.b or "")
+    row.c:SetText(r and r.c or "")
     row.spell = r and r.spell or nil
+    row.step = r and r.step or nil
     row.button:SetShown(row.spell ~= nil)
+    row.more:SetShown(row.step ~= nil)
   end
+end
+
+local function FillDetail(f, lines, guideItem)
+  for i, t in ipairs(f.detail) do t:SetText(lines and lines[i] or "") end
+  Panel.guideItem = guideItem
+  f.guide:SetShown(guideItem ~= nil and ns.Star ~= nil and ns.Star.Available())
+end
+
+-- Select a route step for the detail pane; selecting it again closes the pane.
+function Panel.Select(i)
+  Panel.selected = (Panel.selected ~= i) and i or nil
+  Panel.Refresh()
 end
 
 function Panel.Refresh()
@@ -356,17 +572,22 @@ function Panel.Refresh()
   if not (f and f:IsShown()) then return Panel.ShopFromLast() end -- hidden: still keep the shopping list current
   local view = Panel.View()
   for v, b in pairs(f.tabs) do b:SetEnabled(v ~= view) end
+  f.star:SetShown(ns.Star ~= nil and ns.Star.Available())
   local state = ns.Scan.State()
   if not (state and ns.LADDER) then
     f.h1:SetText(L["Athanor"])
     f.h2:SetText(ns.LADDER and L["This profession isn't planned (gathering or fishing)."] or L["No ladder data: run wowf-analysis export-addon."])
     f.h3:SetText("")
     Fill(f, (view == "cooldowns" and ns.LADDER) and Panel.CooldownRows(ns.Context(state), state, MAX_STEPS) or {})
+    FillDetail(f, nil, nil)
     return
   end
   local ctx, steps, totals, target = Panel.Compute(state)
   Panel.Remember(state)
   Panel.WriteShopping(state, ctx, steps)
+  if ns.Star and not state.foreign then ns.Star.Update(state, ctx, steps) end
+  if Panel.selectedProf ~= state.prof then Panel.selected, Panel.selectedProf = nil, state.prof end
+  local detail, guideItem
   local h1, h2, h3 = Panel.HeaderText(state, steps, totals, target)
   local rows
   if view == "profit" then
@@ -382,12 +603,19 @@ function Panel.Refresh()
       or format(L["Cooldowns: %d ready of %d, across your characters"], ready, n)
     if n > MAX_STEPS then h2 = h2 .. " · " .. format(L["+%d more: /athanor cd"], n - MAX_STEPS) end
   else
-    rows = Panel.RouteRows(ctx, steps)
+    rows = Panel.RouteRows(ctx, steps, state.prof)
+    local st = Panel.selected and Panel.selected <= min(#steps, MAX_STEPS) and steps[Panel.selected]
+    if st then
+      detail, guideItem = Panel.DetailLines(ctx, state.prof, st)
+    elseif #steps > 0 then
+      detail = { L["? on a step: what it makes and sells for, its options and how to get missing recipes."] }
+    end
   end
   f.h1:SetText(h1)
   f.h2:SetText(h2)
   f.h3:SetText(h3)
   Fill(f, rows)
+  FillDetail(f, detail, guideItem)
 end
 
 -- /athanor cd: the cooldown rows in chat (works with the profession window closed).

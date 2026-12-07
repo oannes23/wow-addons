@@ -36,7 +36,7 @@ end
 
 function ns.SetMode(mode)
   if InCombatLockdown() then
-    print("|cff88ccffQTS|r", L.MODE_LOCKED_COMBAT)
+    ns.Chat(L.MODE_LOCKED_COMBAT)
     return
   end
   ns.db.mode = mode
@@ -70,7 +70,7 @@ EventUtil.ContinueOnPlayerLogin(function()
 end)
 
 local function Status()
-  print("|cff88ccffQTS|r", L.STATUS:format(ns.db.mode, ns.db.interval, ns.db.insertMode,
+  ns.Chat(L.STATUS:format(ns.db.mode, ns.db.interval, ns.db.insertMode,
     tostring(Sort.unsupported), tostring(Sort.pending)))
 end
 
@@ -90,11 +90,11 @@ local function Do(cmd, arg)
     Status()
   elseif cmd == "debug" then
     ns.db.debug = not ns.db.debug
-    print("|cff88ccffQTS|r debug", ns.db.debug)
+    ns.Chat("debug", ns.db.debug)
   elseif cmd == "status" then
     Status()
   else
-    print("|cff88ccffQTS|r", L.USAGE)
+    ns.Chat(L.USAGE)
   end
 end
 

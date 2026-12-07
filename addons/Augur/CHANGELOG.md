@@ -1,6 +1,7 @@
 # Augur changelog
 
 ## 0.1.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - First version: the default tooltip follows the cursor (everywhere, world units only, or off).
 - Depth on demand: a glance by default (at most two rows per source), Shift for the full detail, Alt for IDs. Holding
   or releasing Shift/Alt rebuilds the tooltip you are hovering (out of combat). A dim `Shift: more` line appears only

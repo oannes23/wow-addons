@@ -9,7 +9,15 @@ local FINISH_DELAY = 1.0 -- s after the channel stops: loot or "got away" arrive
 ns.S = { fishing = false, bobberGUID = nil }
 local S = ns.S
 
-local function Say(msg) print("|cff66ccffStraightHook|r " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+local function Say(msg) print(Stamp() .. "|cff66ccffStraightHook|r " .. msg) end
 ns.Say = Say
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
 
@@ -147,7 +155,7 @@ local function Do(cmd, arg)
     db.guide = OnOff(arg, db.guide)
     Say(L["fishing spell tooltip guide "] .. (db.guide and "on" or "off"))
   elseif cmd == "show" then
-    for _, line in ipairs(ns.Info.Lines()) do print(line) end
+    for _, line in ipairs(ns.Info.Lines()) do print(Stamp() .. line) end
   elseif cmd == "house" then
     if arg == "114" or arg == "117" or arg == "both" then db.house = arg end
     Say(L["values: "] .. db.house)

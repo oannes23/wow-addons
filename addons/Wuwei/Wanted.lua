@@ -26,7 +26,7 @@ ns.Wanted = Wanted
 Wanted.AUTO_STALE = 7 * 86400 -- s: an automatic buy_max older than this is not used (re-export to refresh it)
 Wanted.HOUSES = { 114, 117 }
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 local function Now() return GetServerTime() end
 local function Num(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
 local function ValidID(id) return type(id) == "number" and id == floor(id) and id > 0 and id < 2 ^ 31 end

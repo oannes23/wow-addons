@@ -1,6 +1,7 @@
 # Drift changelog
 
 ## 0.1.1
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - **Fix: "action blocked" at the auction house.** With the bags moved, Drift could sometimes make the game refuse a post, a purchase or using an item from your bags, until you disabled Drift. Drift no longer touches the game's internal bag list; it only looks at the bag windows.
 
 ## 0.1.0

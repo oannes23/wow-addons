@@ -7,6 +7,14 @@ local L = ns.L
 local type, ipairs, pairs, max, format, concat, pcall = type, ipairs, pairs, math.max, string.format, table.concat, pcall
 local Value = ns.Value
 local Num, Str, Bool = Value.Num, Value.Str, Value.Bool
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
 
 local Rewards = {}
 ns.Rewards = Rewards
@@ -187,7 +195,7 @@ function Rewards.Refresh()
     local text = Rewards.ChatLine(choices, best)
     if text and Rewards.said ~= key then
       Rewards.said = key
-      print(text)
+      print(Stamp() .. text)
     end
   end
 end

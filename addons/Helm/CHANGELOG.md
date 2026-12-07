@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.2.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - The legend's icons show what you can do right now: dark when out of range, with no valid target, or unusable;
   blue when you lack mana, rage or energy; charges, reagent uses and item counts in the top-right corner; and the
   cooldown swipe. Safe in combat: Helm passes the secret timings and counts to the game's widgets without reading

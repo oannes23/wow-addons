@@ -29,7 +29,7 @@ Vendor.HOUSES = { 114, 117 }
 local GREY, GREEN, YELLOW = "ffa0a0a0", "ff40e060", "ffffd200"
 local CONF_COLOR = { high = "ff40e060", med = "ffffd200", low = "ffa0a0a0" }
 local function C(color, text) return "|c" .. color .. text .. "|r" end
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 -- The game hands us these values: test for a secret before anything else (P-017).
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end

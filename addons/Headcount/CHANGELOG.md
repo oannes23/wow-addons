@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.2.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - Settings in the **Orrery** minimap menu (SPEC D-004): a "Collecting names" toggle and a "Show counts" action. They run the same code as `/headcount on|off` and `/headcount`, so the chat line is identical. Clearing the list stays a slash command. Without Orrery nothing changes.
 
 ## 0.1.1

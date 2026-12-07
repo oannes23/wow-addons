@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.4.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - Settings in the Orrery minimap menu when Orrery is installed (SPEC D-009); the slash command works as before.
 
 ## 0.3.2

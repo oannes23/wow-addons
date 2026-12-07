@@ -214,7 +214,7 @@ end
 -- Not on the carry list at this house (or not trading here): the box is left alone and the press says so.
 Post.HOLD_CONFIRM = 5
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 -- The carry line for the item in the sell frame, at its sell house and on a trading character, or nil.
 local function Line(s)

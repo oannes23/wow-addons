@@ -15,8 +15,21 @@ Sort.busy = false        -- true while we are rewriting (suppress our own QUEST_
 Sort.pending = false     -- a sort was requested during combat
 Sort.unsupported = false -- latched when read-back shows the client re-sorts by itself
 
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+-- Every QTS chat line: stamp, tag, then the arguments (print separates them with spaces).
+function ns.Chat(...)
+  print(Stamp() .. "|cff88ccffQTS|r", ...)
+end
+
 local function dprint(...)
-  if ns.db and ns.db.debug then print("|cff88ccffQTS|r", ...) end
+  if ns.db and ns.db.debug then ns.Chat(...) end
 end
 ns.dprint = dprint
 
@@ -108,7 +121,7 @@ function Sort.Apply(manual)
   if manual then Sort.unsupported = false end
   if Sort.unsupported then return end
   if InCombatLockdown() then
-    if manual and not Sort.pending then print("|cff88ccffQTS|r", L.PENDING_COMBAT) end
+    if manual and not Sort.pending then ns.Chat(L.PENDING_COMBAT) end
     Sort.pending = true
     return
   end
@@ -128,7 +141,7 @@ function Sort.Apply(manual)
   if not SameOrder(got, want) and SameOrder(got, Reversed(want)) then
     -- Our insertion assumption was backwards; learn and redo once.
     ns.db.insertMode = (ns.db.insertMode == "prepend") and "append" or "prepend"
-    if ns.db.insertMode == "prepend" then print("|cff88ccffQTS|r", L.LEARNED_PREPEND) end
+    if ns.db.insertMode == "prepend" then ns.Chat(L.LEARNED_PREPEND) end
     Rewrite(want, ns.db.insertMode == "prepend")
     got = Sort.ReadWatches()
   end
@@ -138,7 +151,7 @@ function Sort.Apply(manual)
     dprint("rewrote", #want, "watches, mode", ns.db.mode)
   else
     Sort.unsupported = true
-    print("|cff88ccffQTS|r", L.UNSUPPORTED)
+    ns.Chat(L.UNSUPPORTED)
   end
 end
 

@@ -5,6 +5,14 @@ local pairs, type, tonumber, floor, sort, format = pairs, type, tonumber, math.f
 
 local L = ns.L
 
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall = date, pcall
+function ns.Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
 local Plan = {}
 ns.Plan = Plan
 

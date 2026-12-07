@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.1.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - Settings in the **Orrery** minimap menu (SPEC D-010): Sort by (Distance/Level), Re-check distance every (30s/1m/2m/5m), Re-sort now, Print status. Each runs the same code as the matching `/qts` command, so the combat lock and chat lines are identical. Without Orrery nothing changes.
 
 ## 1.0.0

@@ -7,7 +7,15 @@ local pairs, type, print, format, sort, tconcat = pairs, type, print, string.for
 
 local DEFAULTS = { version = 1, locked = true }
 
-function ns.Say(msg) print("|cff66ccffDrift|r " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+function ns.Say(msg) print(Stamp() .. "|cff66ccffDrift|r " .. msg) end
 
 local function InitDB()
   DriftDB = type(DriftDB) == "table" and DriftDB or {}

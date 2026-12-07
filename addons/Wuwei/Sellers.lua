@@ -73,7 +73,7 @@ Sellers.STUDY_ROUNDS_MAX = 36    -- was 12 (D-111): a snipe study runs about an 
 Sellers.STUDY_COMMODITY_ROWS = 20 -- price levels read from a commodity search during a study (results sort by price)
 Sellers.STUDY_MODES = { lane = true, snipe = true }
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 local function Secret(v) return issecretvalue and issecretvalue(v) and true or false end
 

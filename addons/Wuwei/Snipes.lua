@@ -94,7 +94,7 @@ end
 
 function Snipes.Target() return ns.Keys and ns.Keys.snipe and ns.Keys.snipe.id or nil end
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 -- A click: make this item the snipe target (no fixed price: D-077's vendor floor applies). Does nothing harmful when it
 -- already is the target, and never changes the target under a quote in flight.

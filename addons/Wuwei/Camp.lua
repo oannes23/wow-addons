@@ -12,7 +12,7 @@ local format, floor, time = string.format, math.floor, time
 Camp.MAX = 500
 Camp.PROBE_DELAY = 1 -- s after AUCTION_HOUSE_SHOW: the deposit probe needs the probe item's data
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 local function Log() ns.db.campLog = ns.db.campLog or {} return ns.db.campLog end
 
 -- The reset that ends the current camp day (epoch seconds, rounded to the hour); nil if the API is missing.

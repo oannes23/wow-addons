@@ -14,7 +14,7 @@ local ROWS, ROW_H, WIDTH = 14, 24, 660
 local TOP = 56 -- y offset of the first row: title/age line and the column headings
 local MAX_COPPER = 1e10 -- 1,000,000g: anything above is a typo
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 ----------------------------------------------------------------------------------------------------
 -- Pure helpers

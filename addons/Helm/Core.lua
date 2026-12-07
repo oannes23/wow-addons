@@ -22,7 +22,15 @@ local DEFAULTS = {
 local SIZES = { [100] = true, [125] = true, [150] = true, [175] = true, [200] = true }
 local function Percent(scale) return math.floor((tonumber(scale) or 1) * 100 + 0.5) end
 
-local function Say(msg) print("|cff66ccffHelm|r " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+local function Say(msg) print(Stamp() .. "|cff66ccffHelm|r " .. msg) end
 ns.Say = Say
 ns.Say = Say
 

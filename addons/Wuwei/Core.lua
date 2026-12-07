@@ -33,7 +33,7 @@ local function InitDB()
   ns.db = db
 end
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 local function Status()
   local Plan, p = ns.Plan, ns.Plan.Get()

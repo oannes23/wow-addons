@@ -24,7 +24,7 @@ Keys.SEARCH_RETRY = 5 -- s: a search that never produced COMMODITY_SEARCH_RESULT
 local S = { queue = {}, idx = 1, phase = "idle" }
 Keys.state = S
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 ----------------------------------------------------------------------------------------------------
 -- Queue

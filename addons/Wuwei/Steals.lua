@@ -51,7 +51,7 @@ Steals.found, Steals.vfound, Steals.wfound = found, vfound, wfound
 Steals.NEAR_PCT, Steals.NEAR_MAX = 10, 2 -- isolation for auto-priced wanted lines when the plan block has none (a010 Rule)
 Steals.WANTED_TTL = 2 -- s: the wanted set is recomputed at most this often (it walks the ledger once)
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 local function Money(c) return ns.Plan.Money(c) end
 
 ----------------------------------------------------------------------------------------------------

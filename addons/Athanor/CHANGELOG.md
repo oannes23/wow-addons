@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.5.0
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - **The route can buy recipes.** When a recipe item (pattern, plans, formula…) on the auction house, or at a vendor you've seen sell it, saves more than it costs or carries the route past a gap, the route uses it: the step says `buy the recipe` and shows the purchase (`buy Pattern: … 3s (Blackwater)`), or `use … (in your bags)` if you already have it. Its price is spread over the skill points it wins, so the cost per point includes it once. Click **?** for the price, the points it wins and this step's share. Bought recipes go on Wuwei's shopping list and into the Polestar route. `/athanor recipes off` (or the Orrery menu) plans without buying recipes. Only the houses you buy at count (`/athanor house`).
 - **Separate selling switches for each auction house.** `/athanor exit horde off` or `/athanor exit blackwater off` (and the two Orrery rows) stop the plan counting on selling at that house; `/athanor exit ah off` still switches both. Your 0.4.0 setting carries over to both houses.
 - **Selling no longer follows `/athanor house`.** That setting is now only where you buy; where products sell is the selling switches. If you used `/athanor house horde` to mean you only visit Horde, also run `/athanor exit blackwater off`.

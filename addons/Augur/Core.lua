@@ -8,7 +8,15 @@ local pairs, type, print, format, tconcat = pairs, type, print, string.format, t
 local DEFAULTS = { version = 1, anchor = "all", hint = true, live = true }
 local ANCHORS = { all = true, world = true, off = true }
 
-function ns.Say(msg) print("|cffb48cffAugur|r " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+function ns.Say(msg) print(Stamp() .. "|cffb48cffAugur|r " .. msg) end
 
 local function InitDB()
   AugurDB = type(AugurDB) == "table" and AugurDB or {}

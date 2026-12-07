@@ -57,7 +57,15 @@ function ns.Context(state)
   }
 end
 
-local function Say(msg) print("|cffd08a3cAthanor|r: " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+local function Say(msg) print(Stamp() .. "|cffd08a3cAthanor|r: " .. msg) end
 ns.Say = Say
 
 local function Usage()

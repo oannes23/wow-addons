@@ -5,6 +5,14 @@ local addonName, ns = ...
 local L = ns.L
 
 local type, pairs, ipairs, pcall, time, format = type, pairs, ipairs, pcall, time, string.format
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
 
 local Headcount = {}
 ns.Headcount = Headcount
@@ -177,8 +185,8 @@ local function Do(cmd)
   if cmd == "off" then ns.db.enabled = false
   elseif cmd == "on" then ns.db.enabled = true
   elseif cmd == "clear" then ns.db.names, ns.db.guilds = {}, {}; counts.names, counts.guilds = 0, 0
-  elseif cmd ~= "" then print(L["usage: /headcount [on | off | clear]"]) return end
-  print(Headcount.StatusLine())
+  elseif cmd ~= "" then print(Stamp() .. L["usage: /headcount [on | off | clear]"]) return end
+  print(Stamp() .. Headcount.StatusLine())
 end
 
 SLASH_HEADCOUNT1 = "/headcount"

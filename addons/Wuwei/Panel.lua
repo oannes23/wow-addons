@@ -187,7 +187,7 @@ local function Send(req)
   if not (ahf and ahf:IsShown()) then return false, "auction house not open" end
   local ok, wait = Throttle.Take()
   if not ok then
-    print(format("|cff00ccffWuwei|r " .. L["search limit reached; wait %ds"], floor(wait) + 1))
+    print(ns.Stamp() .. format("|cff00ccffWuwei|r " .. L["search limit reached; wait %ds"], floor(wait) + 1))
     return false, "throttled"
   end
   local id, itemKey, livePrice = req.id, req.key, req.price
@@ -229,7 +229,7 @@ function Panel.OnDropped()
   if not (r and r.sentAt and GetTime() - r.sentAt <= Panel.DROP_WINDOW) then return end
   lastSearch = nil
   if r.tries >= Panel.RETRIES then
-    print("|cff00ccffWuwei|r " .. L["The auction house dropped your search; click Search again."])
+    print(ns.Stamp() .. "|cff00ccffWuwei|r " .. L["The auction house dropped your search; click Search again."])
     return
   end
   r.tries, r.queuedAt = r.tries + 1, GetTime()
@@ -246,7 +246,7 @@ function Panel.RetryTick()
   end
   if GetTime() - r.queuedAt > Panel.RETRY_WAIT then
     retry = nil
-    print("|cff00ccffWuwei|r " .. L["The auction house dropped your search; click Search again."])
+    print(ns.Stamp() .. "|cff00ccffWuwei|r " .. L["The auction house dropped your search; click Search again."])
     return
   end
   local AH = C_AuctionHouse

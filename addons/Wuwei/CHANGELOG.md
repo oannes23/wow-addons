@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.25.0 (unreleased)
+- **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - **Items a quest still needs are never offered for sale** (SPEC D-113). With the Polestar addon installed, an item that a quest in your log (or ahead in your running guide) asks for is dropped from the Accept queue's sell and post plays and from the mailbox hand-off. Its Plays row, tooltip and post box say `needed by a quest (Polestar)` instead of showing an exit. Buys are unaffected, and without Polestar nothing changes.
 - **Wanted sets** (SPEC D-106). The pipeline now groups the wanted list into sets by tag: holidays (Darkmoon Faire, the winter holiday, and so on), smuggling, luxury goods, long-term investments. A holiday set turns itself on for its window from the in-game calendar and off afterwards. Sets like smuggling stay on until you turn them off, and luxury and investments stay off until you turn them on. Lines whose tag is in no set (or that have no tag) are always looked for, and so are carry buy lines. With no sets in the data, everything works as in 0.24.
 - Each set is Auto, On or Off. Set it in the Orrery menu under **Wanted sets** (each entry shows the set's item count, and Auto shows what it means right now, e.g. `Auto (until 12-10)`), or with `/wuwei sets <id> auto|on|off`. `/wuwei sets` lists every set with its state, why, and item count. Only your choice per set is saved.

@@ -30,7 +30,7 @@ function Sync.Reloads() return not (ns.db and ns.db.syncReload == false) and typ
 -- true when the UI reload was requested, false when the hint was printed instead.
 function Sync.Run()
   if not Sync.Reloads() then
-    print("|cff00ccffWuwei|r " .. L["Sync: type /reload"])
+    print(ns.Stamp() .. "|cff00ccffWuwei|r " .. L["Sync: type /reload"])
     return false
   end
   pcall(ReloadUI)

@@ -8,8 +8,16 @@ local print, type, pairs, ipairs, sort = print, type, pairs, ipairs, table.sort
 local GetBuildInfo = GetBuildInfo
 local issecretvalue = issecretvalue or function() return false end
 
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date, pcall, type = date, pcall, type
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
 function ns.Say(msg)
-  print("|cff33ff99" .. addonName .. "|r " .. msg)
+  print(Stamp() .. "|cff33ff99" .. addonName .. "|r " .. msg)
 end
 
 -- Secret-safe type test: true when v is a non-secret value of the given Lua type (never inspects a secret).

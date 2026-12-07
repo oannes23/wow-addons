@@ -14,7 +14,7 @@ local ROW_H, WIDTH = 20, 600
 local ctx -- "ah" | "mail" | nil: which window the frame is attached to
 local frame
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 local function Build()
   local f = CreateFrame("Frame", "WuweiSuggestFrame", UIParent)

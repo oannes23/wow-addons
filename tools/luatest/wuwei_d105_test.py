@@ -608,7 +608,7 @@ def test_source_writes_and_sends():
         c = line.split("--", 1)[0]
         if re.search(r"\bSay\(", c) and not re.match(r"\s*local function Say", c):
             assert "L[" in c, f"Sellers.lua:{n}: message without ns.L"
-    assert not re.search(r"\bprint\(", code.replace('print("|cff00ccffWuwei|r " .. msg)', ""))
+    assert not re.search(r"\bprint\(", code.replace('print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg)', ""))
     # TOC: after everything it reads, before Core (which calls Sellers.Init)
     toc = p1.toc_files()
     assert toc.index("Sellers.lua") > max(toc.index(f) for f in ("MailLog.lua", "House.lua", "Panel.lua", "Steals.lua",

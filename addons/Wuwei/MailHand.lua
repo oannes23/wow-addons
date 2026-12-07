@@ -19,7 +19,7 @@ ns.MailHand = MailHand
 local S = { done = 0, skipped = {}, nskipped = 0, last = nil }
 MailHand.state = S
 
-local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
+local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
 
 ----------------------------------------------------------------------------------------------------
 -- Partner config: WuweiDB.partners = { [UnitGUID("player")] = "Name Surname" }

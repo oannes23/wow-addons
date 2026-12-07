@@ -40,9 +40,12 @@ deep. Every addon hooking the tooltip on its own makes it long and inconsistent 
 | NPC ID | parsed from `data.guid` | as the guid | n/a | skipped when secret |
 | Owned count | `C_Item.GetItemCount(id, includeBank)` | AllowedWhenUntainted (id is never secret by then) | n/a | n/a |
 | Item level, stack, required level | `C_Item.GetItemInfo(id)` (may be nil before the item is cached) | AllowedWhenUntainted | n/a | rows skipped until cached |
+| Item origin (D-007) | optional `Polestar.Lookup.Sources("item", id, true)` (third-party addon Lua, `reference/polestar.md`), gate `Polestar.API.version == 1` | not a Blizzard API: no secrecy flags; the argument is the plain item id (secret ids are nil by Augur) | n/a | feature-detected, `pcall`, only plain strings/numbers taken; absent, other version, error, empty or in combat = no block, no chat line |
 | Icon ID | `C_Item.GetItemInfoInstant(id)` | AllowedWhenUntainted | n/a | n/a |
 
 Nothing here branches on combat, unit or aura data except `issecretvalue`, which is what it is for.
+
+Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already matches Blizzard's `ITEM_LEVEL` format, our row is skipped.
 
 ## Forever-specific considerations
 - `GameTooltip_SetDefaultAnchor` (`Blizzard_SharedXML/SharedTooltipTemplates.lua:87` [SRC]) has no Camelot override.
@@ -76,6 +79,12 @@ Nothing here branches on combat, unit or aura data except `issecretvalue`, which
 - [ ] 4. In combat, hold Shift over an action button: no "action blocked" or taint error. (Live rebuild is off in
   combat; re-hover to see depth.)
 - [ ] 5. With Questie installed: its lines and ours both show, and neither duplicates the other.
+- [ ] 7. (D-006/D-007) Hover a sword, then Linen Cloth, then a vendor-bought reagent, with Polestar installed. Sword: one
+  `Item level N` line (not two; if two, Forever prints one itself and the dedupe misses: note the exact text via
+  `/dump GameTooltip:GetTooltipData().lines[2].leftText`). Linen Cloth: `Item level 1`, `You have N`, `Shift: more`. Shift: a
+  `Source` block with World drop / Drop lines (chance in %) / Vendor / Quest reward lines, capped at 5 per type with
+  `+N more`. First Shift hover may hitch once (Polestar loads its Codex). Polestar's own `From ...` lines also show;
+  turn them off in Polestar's settings if the duplicate bothers. Disable Polestar and `/reload`: no `Source` block and no Lua errors.
 - [ ] 6. Probe for v0.2: `/dump QuestieLoader and QuestieLoader.ImportModule ~= nil` (bridge feasibility).
 
 ## Decisions
@@ -93,3 +102,31 @@ Nothing here branches on combat, unit or aura data except `issecretvalue`, which
   Blizzard and Wuwei skip sell price there).
 - D-005 (2026-11-24): **Live rebuild only out of combat** (setting `live`, default on). In combat the depth is read when
   the tooltip is built.
+- D-006 (2026-12-07, owner: every item tooltip shows its item level; the rest is Shift info): **Item level is a depth-0 row.**
+  `Builtins.ItemRows` shows `Item level N` at depth 0 whenever `C_Item.GetItemInfo` returns a number > 0 (0 or nil, e.g.
+  not yet cached: no row; level 1 is shown, the owner asked for "always"). It is skipped when Blizzard's own tooltip
+  already has an `ITEM_LEVEL` line (gear), so it is never doubled [INFER: whether Forever prints that line is
+  TODO-INGAME 7]. `Requires level N` (only when > 1) and `Stacks to N` stay one dim depth-1 row. The facts provider's
+  depth-0 budget (2) is now ilvl + "You have".
+- D-007 (2026-12-07, same request): **Origin block from Polestar, at runtime only, depth 1.** `Origin.lua` is an optional
+  adapter over `Polestar.Lookup.Sources("item", id, true)` (`direct` = straight-line travel, no route planner; the
+  same call Polestar's own tooltip makes; it loads Polestar's Codex on first use and caches 5 s itself; never in combat).
+  Provider `origin`, order 70: after Wuwei's prices (50), before Wuwei's Used-in (75) and IDs (90). Layout: header `Source` (gold), then per Polestar row type in the order world, drop, vendor, object,
+  container, quest, gift, craft, rep, pvp, others: `World drop` · `Drop: <mob> (<chance>%) · <zone>` (an instance drop
+  has no zone field: the instance is taken from the text after ` · ` in `detail`) · `Vendor: <npc> · <zone>` ·
+  `Quest reward: <quest> · <zone>` · `Object: ...` · `Crafted: <profession skill>`. Within a type the best drop
+  chance first. **Cap: 5 rows per type, then `+N more`.** Rows Polestar marks unavailable (level, faction, reputation)
+  stay, dim, with its reason in brackets; an item whose every row is retired reads `No longer obtainable`. At depth 0
+  the provider returns only the header as a hidden depth-1 row, so Augur's `Shift: more` hint is true; no Polestar =
+  no row. Row fields used (verified in Polestar source, `Lookup/Sources.lua` builders): `type`, `label` (NPC, quest
+  title, object name, `Tailoring 150` for crafts), `zone`, `detail` (Polestar's own localised text), `chance`
+  (percent, 0-100, optional), `available`, `why`, `whyText`. Nothing from Polestar is stored.
+  - **Coupling risk:** `Lookup.Sources` is documented only in the source header, not in `docs/API.md`. A Polestar
+    release can rename it or change the row shape; the adapter then shows nothing (guarded), but wrongly shaped
+    rows would show wrong text. Re-verify after each Polestar release (reference/polestar.md).
+  - **Duplicate line:** Polestar draws its own always-visible `From <source>` lines (setting `lookup.tooltip`).
+    Augur does not change Polestar's settings; the owner can turn that line off in Polestar's settings, since Shift now
+    shows the fuller block.
+  - Player state written: none.
+- D-008 (2026-12-07): **No Polestar data in this repo.** The origin block reads Polestar's answer at run time only. No
+  drop table, vendor list or quest data is copied or exported from any source into Augur.

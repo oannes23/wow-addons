@@ -3,7 +3,7 @@ local _, ns = ...
 local L = ns.L
 local P = ns.Providers
 
-local type, format, tconcat, strsplit, select, pairs, tostring = type, string.format, table.concat, strsplit, select, pairs, tostring
+local type, format, tconcat, strsplit, select, pairs, tostring, ipairs = type, string.format, table.concat, strsplit, select, pairs, tostring, ipairs
 
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
 local DIM = { 0.6, 0.6, 0.6 }
@@ -11,11 +11,27 @@ local DIM = { 0.6, 0.6, 0.6 }
 local B = {}
 ns.Builtins = B
 
--- item · glance: what you own; Shift: item level, required level, stack size.
+-- Does Blizzard's own tooltip already print an item level line (gear)? Then ours would repeat it (SPEC D-006).
+local function HasLevelLine(data)
+  local lines, fmt = type(data) == "table" and data.lines, _G.ITEM_LEVEL
+  if type(lines) ~= "table" or type(fmt) ~= "string" then return false end
+  local pat = "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%d", "%%d+")
+  for _, ln in ipairs(lines) do
+    local t = type(ln) == "table" and ln.leftText
+    if type(t) == "string" and not Secret(t) and t:find(pat) then return true end
+  end
+  return false
+end
+
+-- item · glance: item level (when Blizzard doesn't print it) and what you own; Shift: required level, stack size.
 function B.ItemRows(ctx)
   local id = ctx.id
   if type(id) ~= "number" then return nil end
   local rows = {}
+  local _, _, _, ilvl, minLevel, _, _, stack = C_Item.GetItemInfo(id)
+  if type(ilvl) == "number" and ilvl > 0 and not HasLevelLine(ctx.data) then
+    rows[#rows + 1] = { format(L["Item level %d"], ilvl), depth = 0, color = DIM }
+  end
   local bags = C_Item.GetItemCount(id, false) or 0
   local all = C_Item.GetItemCount(id, true) or bags
   if all > 0 then
@@ -23,10 +39,8 @@ function B.ItemRows(ctx)
     rows[#rows + 1] = { bank > 0 and format(L["You have %d (bank %d)"], bags, bank) or format(L["You have %d"], bags),
       depth = 0, color = DIM }
   end
-  local _, _, _, ilvl, minLevel, _, _, stack = C_Item.GetItemInfo(id)
   local parts = {}
-  if type(ilvl) == "number" and ilvl > 1 then parts[#parts + 1] = format(L["Item level %d"], ilvl) end
-  if type(minLevel) == "number" and minLevel > 1 then parts[#parts + 1] = format(L["Requires %d"], minLevel) end
+  if type(minLevel) == "number" and minLevel > 1 then parts[#parts + 1] = format(L["Requires level %d"], minLevel) end
   if type(stack) == "number" and stack > 1 then parts[#parts + 1] = format(L["Stacks to %d"], stack) end
   if #parts > 0 then rows[#rows + 1] = { tconcat(parts, " · "), depth = 1, color = DIM } end
   return rows
@@ -82,6 +96,7 @@ function B.IDRows(ctx)
 end
 
 P.Provide({ addon = "Augur", key = "facts", kind = "item", order = 10, rows = B.ItemRows })
+P.Provide({ addon = "Augur", key = "origin", kind = "item", order = 70, rows = ns.Origin.Rows })
 P.Provide({ addon = "Augur", key = "facts", kind = "unit", order = 10, rows = B.UnitRows })
 for kind in pairs(P.KINDS) do
   P.Provide({ addon = "Augur", key = "ids", kind = kind, order = 90, rows = B.IDRows })

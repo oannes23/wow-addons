@@ -70,6 +70,12 @@ local function OnItemTooltip(tooltip, data)
       end
     end
   end
+  if not tooltip.isShopping and tooltip.AddDoubleLine and IsShiftKeyDown and IsShiftKeyDown() then
+    for _, r in ipairs(ns.UsedIn and ns.UsedIn.Rows(id) or {}) do -- D-114: without Augur, Shift gates the new block
+      local c = r.color or { 1, 1, 1 }
+      tooltip:AddLine(r[1], c[1], c[2], c[3])
+    end
+  end
   local line = Tooltip.Line(id)
   if line then tooltip:AddLine(line) end
 end
@@ -108,7 +114,12 @@ function Tooltip.Init()
   if Tooltip.registered then return end
   local spec = { addon = addonName or "Wuwei", kind = "item", order = 50, rows = Tooltip.AugurRows }
   if EventRegistry and EventRegistry.TriggerEvent then EventRegistry:TriggerEvent("Augur.Provide", spec) end
-  if spec.accepted then Tooltip.registered = true return end -- Augur draws our rows; one renderer per line (ADR 0004 §3)
+  if spec.accepted then -- Augur draws our rows; one renderer per line (ADR 0004 §3)
+    local used = { addon = addonName or "Wuwei", key = "usedin", kind = "item", order = 75, rows = ns.UsedIn.AugurRows }
+    EventRegistry:TriggerEvent("Augur.Provide", used) -- D-114: after the price block (50) and Augur's origin (70)
+    Tooltip.registered = true
+    return
+  end
   if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, OnItemTooltip)
     Tooltip.registered = true

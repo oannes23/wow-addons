@@ -64,5 +64,22 @@ Versioned separately: `Polestar.Nav.API.version == 1` (minor 1 adds `Target` and
 Planner kinds from other addons: `Lookup.RegisterPlanner(kind, build)`; `kind` letters only; `build(id) -> {title, steps}` or `nil, reason`. `BuildGuide` of a planner kind returns what the planner builds.
 **For Athanor** ("how do I get this recipe"): `Lookup.BuildGuide("recipe", recipeItemID)` returns `nil, "unknown"` when the item is not in Polestar's Codex, `nil, "nosource"`/`"noguide"` when no guideable source exists, and `nil, "unknown"` also while `Polestar_Codex` is not loaded (`Codex()` nil) [SRC `Lookup/Guide.lua:1583`]. `BuildGuide` calls `Lookup.Sources`, which loads the Codex itself when it isn't loaded (`if not C.IsLoaded() and not C.Load()`), so it works before any Lookup window is opened [SRC `Lookup/Sources.lua:1066-1069`, commit 33225d7; in game still [TODO-INGAME]]. Trainer-only recipes have no item ID, so there is nothing to pass [INFER].
 
+## Lookup.Sources for tooltips (Augur origin block, Augur D-007) [SRC: Lookup/Sources.lua, Lookup/Spotter.lua, commit 33225d7; in game [TODO-INGAME]]
+- **Semi-internal.** `Polestar.Lookup.Sources(kind, id[, direct]) -> list, entity` is documented only in the `Sources.lua` header (ARCHITECTURE.md "Lookup"), not in docs/API.md. Gate: `Polestar.API.version == 1`, `type(Polestar.Lookup.Sources) == "function"`, `pcall`. It can change in any release; re-verify then. Confidence: [SRC] for the shape below, [INFER] that it stays.
+- We call `Sources("item", itemID, true)`. `direct = true` is "tooltips": straight-line travel, no route planner. `kind` only picks the cache key and dispatch: `item`, `mount`, `pet`, `recipe`, `tabard` all take the same item path (`ITEM_KINDS`), so `"item"` suffices (Polestar's own tooltip passes the Codex record's `kind`). It loads the Codex itself (`C.Load()`) if needed (Spotter skips that in combat; we do too), caches a ranking 5 s (`CACHE_SECONDS`) keyed by kind, id and direct, and returns `{}` for unknown items.
+- Row fields per type (`builders.*`): `type`, `label`, `detail` (Polestar's localised "Kind · zone" text), `zone` (place name of the nearest spawn; nil when unlocated), `chance` (percent as stored, may be nil), `available` (boolean), `why`/`whyText` (why blocked: faction, level, reputation, profession, class, `retired` = "No longer obtainable"), `price` (vendor cost in copper), `effort`/`travel`/`cost` (seconds, ranking), `guideable`, `map/x/y/f`.
+  | type | `label` | `detail` | `zone` | `chance` |
+  |---|---|---|---|---|
+  | `vendor` | NPC name | `Vendor · <zone>` | nearest spawn zone | none (`price` = cost) |
+  | `drop` | mob name | `Drop · <zone>`, or `Drop · <instance name>` for dungeon mobs | spawn zone; **nil for an instance drop** | drop % (0-100) |
+  | `object` | object name | `Object` / `Treasure` · zone | spawn zone | % |
+  | `quest` | quest title | `Quest reward [choice] · <zone of the giver>` | giver's zone | none |
+  | `world` | `World drop` | `World drop · Level a-b` when known | none | none |
+  | `craft` | `<Profession> <skill>` | `Crafted` | none | none |
+  | `container`, `gift`, `rep`, `pvp` | item/NPC/faction name | kind text | usually none | % for containers |
+  `list` is ranked: available rows first, then travel + effort, so a **common item can have dozens of drop rows**: cap what you print.
+- Retired items: the rows exist with `why == "retired"`. Polestar's own tooltip checks the Codex record's `status` instead and prints "No longer obtainable".
+- Polestar's own tooltip lines (`From <label>` + detail, one per source type, at most 2) are behind its setting `lookup.tooltip`. We never touch Polestar's settings or SavedVariables; the owner turns the duplicate off there.
+
 ## Not used / decided against
 - `PaintBagButton` for Appraiser: Appraiser draws its own top-right verdict tag on Blizzard's own bag buttons, which Polestar already marks itself with a top-right quest mark. Calling it would stack two marks in one corner [INFER]; skipped (Appraiser D-013).

@@ -119,19 +119,116 @@ def test_depth_tiers_budget_order_and_hint():
     assert s.accepted                                                                # ADR 0004 §2
     tt = g.GameTooltip
     glance = texts(g.show(tt, "Item", rt.eval("{ id = 4306 }")))
-    assert glance == ["You have 23 (bank 40)", "Wuwei: SELL >= 2s", "114 floor | 1s 94c", "Shift: more"], glance
+    assert glance == ["Item level 13", "You have 23 (bank 40)", "Wuwei: SELL >= 2s", "114 floor | 1s 94c", "Shift: more"], glance
     g.MOD.shift = True
     shift = texts(g.show(tt, "Item", rt.eval("{ id = 4306 }")))
-    assert shift == ["You have 23 (bank 40)", "Item level 13 · Stacks to 200", "Wuwei: SELL >= 2s", "114 floor | 1s 94c",
+    assert shift == ["Item level 13", "You have 23 (bank 40)", "Stacks to 200", "Wuwei: SELL >= 2s", "114 floor | 1s 94c",
                      "117 floor | 2s 10c", "uses: DE 4s"], shift                     # budget overflow moved to depth 1
     g.MOD.alt = True
     alt = texts(g.show(tt, "Item", rt.eval("{ id = 4306 }")))
     assert alt[-2:] == ["data 42m old", "Item ID 4306 · Icon 132891"], alt          # IDs last (order 90)
     g.MOD.shift, g.MOD.alt = False, False
     linen = texts(g.show(tt, "Item", rt.eval("{ id = 2589 }")))
-    assert linen == [], linen                                                        # nothing owned, nothing hidden: no hint
+    assert linen == ["Item level 1"], linen                                          # ilvl always; nothing hidden: no hint
     g.AugurDB.hint = False
     assert "Shift: more" not in texts(g.show(tt, "Item", rt.eval("{ id = 4306 }")))
+
+
+def item_info_patch(rt):
+    rt.execute("""
+      local base = C_Item.GetItemInfo
+      C_Item.GetItemInfo = function(id)
+        if id == 7000 then return "Sword", "link", 1, 25, 20, "Weapon", "Sword", 1 end
+        if id == 7001 then return "Odd", "link", 1, 0, 0, "Misc", "Junk", 1 end
+        return base(id)
+      end""")
+
+
+def test_item_level_glance_required_level_on_shift():
+    rt, g, ns, _ = runtime()
+    item_info_patch(rt)
+    tt = g.GameTooltip
+    assert texts(g.show(tt, "Item", rt.eval("{ id = 7000 }"))) == ["Item level 25", "Shift: more"]   # glance: ilvl only
+    g.MOD.shift = True
+    assert texts(g.show(tt, "Item", rt.eval("{ id = 7000 }"))) == ["Item level 25", "Requires level 20"]
+    assert texts(g.show(tt, "Item", rt.eval("{ id = 7001 }"))) == []                 # ilvl 0: meaningless, no row
+    # Blizzard already prints an item level line: ours would repeat it
+    rt.execute('ITEM_LEVEL = "Item Level %d"')
+    data = rt.eval('{ id = 7000, lines = { { leftText = "Sword" }, { leftText = "Item Level 25" } } }')
+    assert texts(g.show(tt, "Item", data)) == ["Requires level 20"]
+
+
+POLESTAR_MOCK = """
+SRC = { list = {}, asked = 0 }
+Polestar = { API = { version = 1 }, Lookup = { Sources = function(kind, id, direct)
+  SRC.asked = SRC.asked + 1 SRC.args = { kind, id, direct }
+  if SRC.err then error("boom") end
+  return SRC.list, {} end } }
+"""
+
+
+def origin(rt, g, shift=True, id=4306):
+    g.MOD.shift = shift
+    return texts(g.show(g.GameTooltip, "Item", rt.eval("{ id = %d }" % id)))
+
+
+def test_origin_rows_from_polestar():
+    rt, g, ns, _ = runtime()
+    rt.execute(POLESTAR_MOCK)
+    rt.execute("""SRC.list = {
+      { type = "vendor", label = "Vendor Vic", zone = "Elwynn Forest", detail = "Vendor", available = true, price = 50 },
+      { type = "drop", label = "Defias Pillager", zone = "Westfall", chance = 12.34, available = true },
+      { type = "drop", label = "Gnoll", zone = "Duskwood", chance = 40, available = true },
+      { type = "drop", label = "Dungeon Boss", detail = "Drop \\194\\183 The Stockade", chance = 3, available = true },
+      { type = "quest", label = "A Fine Quest", zone = "Redridge", available = true },
+      { type = "quest", label = "Locked Quest", available = false, why = "level", whyText = "Requires level 30" },
+      { type = "world", detail = "World drop", available = true },
+      { type = "craft", label = "Tailoring 150", available = true },
+      { type = "sourcery", label = "Odd", available = true },
+      "junk" } """)
+    lines = origin(rt, g)
+    i = lines.index("Source")
+    assert lines[i + 1:] == [
+        "World drop",
+        "Drop: Gnoll (40%) · Duskwood",                  # per type, best chance first
+        "Drop: Defias Pillager (12.3%) · Westfall",
+        "Drop: Dungeon Boss (3%) · The Stockade",        # an instance drop: where comes from the detail text
+        "Vendor: Vendor Vic · Elwynn Forest",
+        "Quest reward: A Fine Quest · Redridge",
+        "Quest reward: Locked Quest (Requires level 30)",
+        "Crafted: Tailoring 150",
+        "Odd"], lines
+    assert list(g.SRC.args.values()) == ["item", 4306, True]                          # direct: no route planner
+    # glance: nothing of it, but the hidden block earns the hint (ilvl, owned and the source line)
+    assert origin(rt, g, shift=False) == ["Item level 13", "You have 23 (bank 40)", "Shift: more"]
+    # cap per type, then "+N more"
+    rt.execute('SRC.list = {} for i = 1, 8 do SRC.list[i] = { type = "drop", label = "Mob" .. i, chance = i, available = true } end')
+    lines = origin(rt, g)
+    assert lines[-1] == "+3 more" and lines[-2] == "Drop: Mob4 (4%)", lines[-3:]
+
+
+def test_origin_retired_and_absent_and_broken():
+    rt, g, ns, _ = runtime()
+    rt.execute(POLESTAR_MOCK)
+    rt.execute('SRC.list = { { type = "vendor", label = "V", available = false, why = "retired", whyText = "No longer obtainable" } }')
+    assert origin(rt, g)[-2:] == ["Source", "No longer obtainable"]
+    rt.execute("SRC.list = {}")
+    assert "Source" not in origin(rt, g)                                              # nothing known: no block
+    rt.execute('SRC.list = { { type = "world", available = true } } SRC.err = true')
+    before = len(g.printed)
+    assert "Source" not in origin(rt, g) and len(g.printed) == before                 # throws: no block, no chat line
+    rt.execute("SRC.err = nil Polestar.API.version = 2")
+    assert "Source" not in origin(rt, g)                                              # another API version: ignored
+    rt.execute("Polestar.API.version = 1 Polestar.Lookup.Sources = nil")
+    assert "Source" not in origin(rt, g)                                              # not there: ignored
+    rt.execute("Polestar = nil")
+    assert "Source" not in origin(rt, g) and ns.Origin.Available() is False
+    rt2, g2, ns2, _ = runtime()                                                       # in combat: no Codex load
+    rt2.execute(POLESTAR_MOCK)
+    rt2.execute('SRC.list = { { type = "world", available = true } } combat = true')
+    assert "Source" not in origin(rt2, g2) and g2.SRC.asked == 0
+    rt2.execute("combat = false SECRETS[4306] = true")
+    assert "Source" not in origin(rt2, g2) and g2.SRC.asked == 0                      # a secret id never reaches Polestar
 
 
 def test_replace_malformed_and_broken_providers():

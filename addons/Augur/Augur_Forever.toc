@@ -5,12 +5,13 @@
 ## Version: 0.1.0
 ## IconTexture: Interface\Icons\Spell_Holy_MindVision
 ## SavedVariables: AugurDB
-## OptionalDeps: Orrery
+## OptionalDeps: Orrery, Polestar
 ## AddonCompartmentFunc: Augur_OnCompartmentClick
 ## X-Website: https://github.com/oannes23/wow-addons/tree/main/addons/Augur
 
 Locales\enUS.lua
 Providers.lua
+Origin.lua
 Builtins.lua
 Anchor.lua
 Core.lua

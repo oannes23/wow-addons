@@ -1,6 +1,8 @@
 # Augur changelog
 
 ## 0.1.0
+- **Item level always shows** (SPEC D-006). Every item tooltip with a known item level has an `Item level N` line without holding anything (skipped where Blizzard's tooltip already prints one). `Requires level N` and the stack size stay on Shift.
+- **Where it comes from, on Shift** (SPEC D-007). With the Polestar addon installed, Shift adds a `Source` block: world drop, the mobs that drop it with their drop chance and zone (`Drop: Defias Pillager (12.3%) · Westfall`), vendors with their zone, the quest that rewards it, objects, crafts, up to 5 per kind and `+N more`. Without Polestar, or when it has no answer, nothing shows. Polestar draws its own always-visible `From ...` line too; turn that off in Polestar's settings if you want only ours.
 - **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).
 - First version: the default tooltip follows the cursor (everywhere, world units only, or off).
 - Depth on demand: a glance by default (at most two rows per source), Shift for the full detail, Alt for IDs. Holding

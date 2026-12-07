@@ -2,19 +2,22 @@
 -- pipeline's ladder (ns.LADDER, Data/Ladder.lua). Pure: no frames, no events; the caller passes a context:
 --   ctx = { houses = {114, 117}, learned = {[spell] = true}, trainer = {[spell] = {skill = N}}, vendor = {[item] = copper},
 --           deSkill = N or nil (Enchanting skill: disenchanting and fodder allowed), includeTrainer = bool,
---           exits = { ah = bool, de = bool, vendor = bool } or nil (D-017: which exits a product may take; nil = all) }
+--           exits = { ah114 = bool, ah117 = bool, de = bool, vendor = bool } or nil (D-017/D-022: which exits a product may
+--           take; nil = all; an old `ah` key stands for every house), buyRecipes = bool (D-021), haveItem = fn(id) -> count }
 local _, ns = ...
 
-local floor, max, min, ceil, ipairs, pairs, type, format = math.floor, math.max, math.min, math.ceil, ipairs, pairs, type, string.format
+local floor, max, min, ceil, ipairs, pairs, type, format, next, setmetatable =
+  math.floor, math.max, math.min, math.ceil, ipairs, pairs, type, string.format, next, setmetatable
 
 local Planner = {}
 ns.Planner = Planner
 
 Planner.DISENCHANT = 13262
-Planner.PASSES = 2       -- plan, reprice reagents at the planned quantities, plan again
+Planner.PASSES = 3       -- plan, reprice at the planned quantities (and chain, D-023), plan again; once more to settle
 Planner.FIRST_GUESS = 10 -- crafts per recipe assumed on the first pass (prices at depth for ~10 crafts)
 Planner.DAY_CRAFTS = 100 -- the Profit view never plans more crafts a day than this (D-006)
 Planner.OPTIONS = 3      -- recipes offered per route step, the planned one included (D-014)
+Planner.MAX_BUYS = 6     -- recipe items one route may buy (D-021)
 
 function Planner.Data() return ns.LADDER end
 
@@ -175,20 +178,63 @@ end
 -- Is exit `k` ("ah" | "de" | "vendor") switched on (D-017)? A missing table or key reads as on.
 local function ExitOn(ctx, k)
   local ex = ctx.exits
-  return not (type(ex) == "table" and ex[k] == false)
+  if type(ex) ~= "table" then return true end
+  if ex[k] ~= nil then return ex[k] ~= false end
+  if k:match("^ah%d+$") then return ex.ah ~= false end -- an old single AH switch stands for every house (D-022)
+  return true
 end
 Planner.ExitOn = ExitOn
 
--- Floor value per unit of an output: vendor, or (for an enchanter) the best disenchant value, among the exits switched
--- on (D-017). Returns value, how ("vendor" | "de" | "none": no exit left, the product is worth nothing to the plan).
-function Planner.Floor(ctx, it)
+-- The houses a product can be sold at: every house the ladder prices (D-022: selling follows the per-house exit
+-- switches, not the buy houses of /athanor house).
+local function SellHouses()
+  local L = Planner.Data()
+  return (L and L.houses) or { 114, 117 }
+end
+
+-- Value per unit of `qty` units of material m to the plan: ctx.matValue[m] when the route's chain sets it (D-023:
+-- units the route's later steps use, at the purchase they avoid, the rest through the exits), else its exits switched
+-- on (Exit).
+local function MatValue(ctx, m, qty)
+  local mv = ctx.matValue
+  if mv and mv[m] then return mv[m] end
+  return Planner.Exit(ctx, m, qty)
+end
+
+-- Value of disenchanting one unit of `it` (D-023): its expected materials (ladder y, hundredths per disenchant) each
+-- at its exits switched on (Exit: the houses' AH net within their caps, then vendor), or at the chained value (D-023),
+-- for `qty` disenchants. nil when the ladder has no yields for it or lacks one of its materials (older ladders: the
+-- caller falls back to d<h>).
+function Planner.DEValue(ctx, it, qty)
+  local L = Planner.Data()
+  local y = it and it.y
+  if not (L and type(y) == "table" and #y >= 2) then return nil end
+  qty = max(1, qty or 1)
+  local v = 0
+  for k = 1, #y - 1, 2 do
+    local m, e = y[k], y[k + 1] / 100
+    if not L.items[m] then return nil end
+    v = v + e * MatValue(ctx, m, max(1, qty * e))
+  end
+  return v
+end
+
+-- Floor value per unit of `qty` units of an output: vendor, or (for an enchanter) disenchanting, among the exits
+-- switched on (D-017). Disenchanting values the materials through their own switched-on exits (D-023), falling back
+-- to the pipeline's d<h> on an older ladder. Returns value, how ("vendor" | "de" | "none": no exit left, the product
+-- is worth nothing to the plan).
+function Planner.Floor(ctx, it, qty)
   local v, how = 0, "none"
   if ExitOn(ctx, "vendor") then v, how = it.vs or 0, "vendor" end
   if ctx.deSkill and ExitOn(ctx, "de") then
-    for _, h in ipairs(Houses(ctx)) do
-      local d = it["d" .. h]
-      if d and d > v then v, how = d, "de" end
+    local d = Planner.DEValue(ctx, it, qty)
+    if not d then
+      for _, h in ipairs(SellHouses()) do
+        local x = it["d" .. h]
+        if x and (not d or x > d) then d = x end
+      end
     end
+    if d and d > v then v, how = d, "de" end
   end
   return v, how
 end
@@ -197,10 +243,9 @@ end
 -- bind-on-pickup output has none: the pipeline leaves a/c out (D-008). None when the AH exit is off (D-017).
 local function AHExits(ctx, it)
   local ah = {}
-  if not ExitOn(ctx, "ah") then return ah end
-  for _, h in ipairs(Houses(ctx)) do
+  for _, h in ipairs(SellHouses()) do
     local a, c = it["a" .. h], it["c" .. h]
-    if a and c and c > 0 then ah[#ah + 1] = { h = h, a = a, c = c } end
+    if a and c and c > 0 and ExitOn(ctx, "ah" .. h) then ah[#ah + 1] = { h = h, a = a, c = c } end
   end
   table.sort(ah, function(x, y)
     if x.a ~= y.a then return x.a > y.a end
@@ -218,7 +263,7 @@ function Planner.ExitPlan(ctx, id, qty)
   local it = id and L and L.items[id]
   if not it then return nil end
   qty = max(1, qty or 1)
-  local floorV, floorHow = Planner.Floor(ctx, it)
+  local floorV, floorHow = Planner.Floor(ctx, it, qty)
   local sales, left, value = {}, qty, 0
   for _, s in ipairs(AHExits(ctx, it)) do
     if left <= 0 or s.a <= floorV then break end
@@ -247,14 +292,16 @@ function Planner.ExitOptions(ctx, id)
   local it = id and L and L.items[id]
   if not it then return nil end
   local out = {}
-  for _, h in ipairs(Houses(ctx)) do
+  for _, h in ipairs(SellHouses()) do
     local a, c = it["a" .. h], it["c" .. h]
-    if a and c and c > 0 then out[#out + 1] = { how = "ah", house = h, v = a, cap = c, on = ExitOn(ctx, "ah") } end
+    if a and c and c > 0 then out[#out + 1] = { how = "ah", house = h, v = a, cap = c, on = ExitOn(ctx, "ah" .. h) } end
   end
-  local d
-  for _, h in ipairs(Houses(ctx)) do
-    local x = it["d" .. h]
-    if x and (not d or x > d) then d = x end
+  local d = Planner.DEValue(ctx, it, 1)
+  if not d then
+    for _, h in ipairs(SellHouses()) do
+      local x = it["d" .. h]
+      if x and (not d or x > d) then d = x end
+    end
   end
   if d then
     out[#out + 1] = { how = "de", v = d, on = ExitOn(ctx, "de") and ctx.deSkill ~= nil, why = (not ctx.deSkill) and "enchanters" or nil }
@@ -265,6 +312,71 @@ function Planner.ExitOptions(ctx, id)
   return out, it.b ~= nil
 end
 
+-- Disenchanting as a skill-up recipe at buy house h (D-023): the fodder rows (L.dg: cumulative disenchants, the
+-- item's price, item, DE skill) the crafter's skill allows, each net of its materials valued at their switched-on
+-- exits (DEValue for `crafts` disenchants), cheapest first, as a stride-2 ladder; plus the cheapest row's item. A row
+-- whose item has no yields is dropped. Without dg (an older ladder): the pipeline's net rows (L.de), whose materials
+-- are credited at their AH buy price.
+function Planner.DisenchantLadder(ctx, h, crafts)
+  local L = Planner.Data()
+  local g = L and L.dg and L.dg[h]
+  if type(g) ~= "table" then
+    local de = L and L.de and L.de[h]
+    if type(de) ~= "table" then return nil end
+    return Planner.Filter4(de, ctx.deSkill or 0)
+  end
+  local rows, prev = {}, 0
+  for k = 1, #g - 3, 4 do
+    local units = g[k] - prev
+    prev = g[k]
+    if units > 0 and g[k + 3] <= (ctx.deSkill or 0) then
+      local mats = Planner.DEValue(ctx, L.items[g[k + 2]], crafts)
+      if mats then rows[#rows + 1] = { u = units, p = g[k + 1] - mats, item = g[k + 2] } end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.p ~= b.p then return a.p < b.p end
+    return a.item < b.item
+  end)
+  local out, cum = {}, 0
+  for _, r in ipairs(rows) do
+    cum = cum + r.u
+    out[#out + 1], out[#out + 2] = cum, r.p
+  end
+  return out, rows[1] and rows[1].item, rows
+end
+
+-- The cheapest buy house's Disenchant ladder for `crafts` disenchants: cost per disenchant, house, its rows (dg only).
+function Planner.DisenchantBest(ctx, crafts)
+  local best, house, brows
+  for _, h in ipairs(Houses(ctx)) do
+    local lad, _, rows = Planner.DisenchantLadder(ctx, h, crafts)
+    if lad and #lad >= 2 then
+      local c = Planner.LadderCost(lad, crafts)
+      if not best or c / crafts < best then best, house, brows = c / crafts, h, rows end
+    end
+  end
+  return best, house, brows
+end
+
+-- Expected materials per disenchant over `crafts` disenchants of the fodder the cheapest ladder buys, cheapest first
+-- (the last row covers any rest): { [mat] = units }. nil on an older ladder (no dg rows: no fodder items to read).
+function Planner.DisenchantMix(ctx, crafts)
+  local L = Planner.Data()
+  crafts = max(1, crafts or 1)
+  local _, _, rows = Planner.DisenchantBest(ctx, crafts)
+  if not rows or #rows == 0 then return nil end
+  local mix, left = {}, crafts
+  for i, r in ipairs(rows) do
+    local take = (i == #rows) and left or min(left, r.u)
+    local y = L.items[r.item].y
+    for k = 1, #y - 1, 2 do mix[y[k]] = (mix[y[k]] or 0) + take * y[k + 1] / 100 / crafts end
+    left = left - take
+    if left <= 0 then break end
+  end
+  return mix
+end
+
 -- Net cost of one craft of recipe r when making `crafts` of them: reagents at their cheapest source for the whole
 -- quantity, minus the output's exit. Disenchanting costs a fodder item minus its materials (L.de). nil = can't price.
 function Planner.CraftCost(ctx, spell, r, crafts)
@@ -272,22 +384,11 @@ function Planner.CraftCost(ctx, spell, r, crafts)
   crafts = max(1, crafts or 1)
   if spell == Planner.DISENCHANT then
     if not ctx.deSkill then return nil end
-    local best
-    for _, h in ipairs(Houses(ctx)) do
-      local de = L.de and L.de[h]
-      if type(de) == "table" then
-        local lad = Planner.Filter4(de, ctx.deSkill)
-        if #lad >= 2 then
-          local c = Planner.LadderCost(lad, crafts)
-          if not best or c / crafts < best then best = c / crafts end
-        end
-      end
-    end
-    return best
+    return (Planner.DisenchantBest(ctx, crafts))
   end
   local cost = Planner.ReagentCost(ctx, r, crafts)
   if not cost then return nil end
-  if r.o then cost = cost - (r.q or 1) * Planner.Exit(ctx, r.o, (r.q or 1) * crafts) end
+  if r.o then cost = cost - (r.q or 1) * MatValue(ctx, r.o, (r.q or 1) * crafts) end
   return cost
 end
 
@@ -320,7 +421,7 @@ function Planner.Value(ctx, spell, r)
   if not it then return nil end
   local q = r.q or 1
   local days = L.demandDays or 3
-  local floorV, floorHow = Planner.Floor(ctx, it)
+  local floorV, floorHow = Planner.Floor(ctx, it, q)
   local ah = {}
   for _, s in ipairs(AHExits(ctx, it)) do
     if s.a > floorV then ah[#ah + 1] = { h = s.h, a = s.a, u = s.c / days } end
@@ -380,7 +481,7 @@ function Planner.OneCraft(ctx, r)
   local cost = it and Planner.ReagentCost(ctx, r, 1)
   if not cost then return nil end
   local q = r.q or 1
-  local floorV, how = Planner.Floor(ctx, it)
+  local floorV, how = Planner.Floor(ctx, it, q)
   local best = AHExits(ctx, it)[1]
   local house
   if best and best.a > floorV then house, how = best.h, "ah" end
@@ -411,6 +512,7 @@ function Planner.Eligible(ctx, spell, r, s)
   if spell == Planner.DISENCHANT then return ctx.deSkill ~= nil, "known" end
   if ctx.learned and ctx.learned[spell] then return true, "known" end
   if r.s == "auto" then return true, "known" end
+  if ctx.bought and ctx.bought[spell] then return (r.l or 1) <= s, "buy" end -- a recipe item the route buys (D-021)
   if r.s == "trainer" and ctx.includeTrainer then
     local t = ctx.trainer and ctx.trainer[spell]
     if t and type(t.skill) == "number" then return t.skill <= s, "learn" end
@@ -431,26 +533,115 @@ local function Score(cost, p)
   return cost / p
 end
 
--- The route for profession `prof` from skill `from` to `to` (exclusive). Returns steps:
---   { spell, r, from, to, crafts, cost, colour (at the step's start), how } and totals { crafts, cost }.
-function Planner.Plan(ctx, prof, from, to)
-  local L = Planner.Data()
-  local steps, totals = {}, { crafts = 0, cost = 0 }
-  if not L or not from or not to or from >= to then return steps, totals end
-  local cands = {}
-  for spell, r in pairs(L.recipes) do
-    if r.p == prof and r.gr > from then cands[#cands + 1] = spell end
+-- D-023: what the route makes for itself. From one pass's choice (points up to the first hole), every producer step
+-- (Disenchant: its materials, DisenchantMix; a craft: its output) is walked from the route's end backwards against
+-- the reagent demand of the steps after it: it covers min(made, still needed) units and that need is consumed, so no
+-- unit is credited twice. A producer the route didn't pick (a candidate in `cands`) is credited against the demand no
+-- picked producer covers, at the crafts it last priced at (`crafts`, else FIRST_GUESS); candidates are alternatives,
+-- so they don't consume each other's share. Each producer's covered units are worth the purchase they avoid
+-- (UnitPrice at the route's whole demand for it: the book the planner buys from; their exit value when higher), the
+-- rest its switched-on exits.
+-- Returns { [spell] = { [mat] = value per unit made } } for producers that cover something.
+function Planner.Chain(ctx, L, cands, choice, from, to, crafts)
+  local steps = {}
+  for s = from, to - 1 do
+    local c = choice[s]
+    if not c then break end
+    local last = steps[#steps]
+    if last and last.spell == c.spell then
+      last.crafts = last.crafts + 1 / c.p
+    else
+      steps[#steps + 1] = { spell = c.spell, crafts = 1 / c.p }
+    end
   end
-  table.sort(cands) -- deterministic ties
-  local crafts = {}
-  local choice
-  for _ = 1, Planner.PASSES do
+  local total = {}
+  for _, st in ipairs(steps) do total[st.spell] = (total[st.spell] or 0) + st.crafts end
+  local per = {}
+  local function Makes(spell, n)
+    if per[spell] == nil then
+      local r = L.recipes[spell]
+      if spell == Planner.DISENCHANT then
+        per[spell] = (ctx.deSkill and Planner.DisenchantMix(ctx, n)) or false
+      elseif r and r.o then
+        per[spell] = { [r.o] = r.q or 1 }
+      else
+        per[spell] = false
+      end
+    end
+    return per[spell]
+  end
+  local acc, need, made, used = {}, {}, {}, {}
+  local function Credit(spell, m, prod, take)
+    made[spell] = made[spell] or {}
+    used[spell] = used[spell] or {}
+    made[spell][m] = (made[spell][m] or 0) + prod
+    used[spell][m] = (used[spell][m] or 0) + take
+  end
+  for i = #steps, 1, -1 do
+    local st = steps[i]
+    local y = Makes(st.spell, total[st.spell])
+    if y then
+      for m, e in pairs(y) do
+        local prod = e * st.crafts
+        local take = min(prod, acc[m] or 0)
+        acc[m] = (acc[m] or 0) - take
+        Credit(st.spell, m, prod, take)
+      end
+    end
+    local rg = L.recipes[st.spell] and L.recipes[st.spell].r or {}
+    for k = 1, #rg - 1, 2 do
+      local d = rg[k + 1] * st.crafts
+      acc[rg[k]] = (acc[rg[k]] or 0) + d
+      need[rg[k]] = (need[rg[k]] or 0) + d
+    end
+  end
+  if next(need) then
+    for _, spell in ipairs(cands) do
+      if not total[spell] then
+        local n = (crafts and crafts[spell]) or Planner.FIRST_GUESS
+        local y = Makes(spell, n)
+        if y then
+          for m, e in pairs(y) do
+            if (acc[m] or 0) > 0 then Credit(spell, m, e * n, min(e * n, acc[m])) end
+          end
+        end
+      end
+    end
+  end
+  local val = {}
+  for spell, mm in pairs(made) do
+    for m, prod in pairs(mm) do
+      local u = used[spell][m]
+      local buy = u > 0 and prod > 0 and Planner.UnitPrice(ctx, m, need[m])
+      if buy then
+        -- a used unit is worth the purchase it avoids, or what selling it nets when that is more (you'd sell yours
+        -- and buy the route's at the cheaper book: crediting less than the exit would make chaining a loss)
+        local keep = max(buy, Planner.Exit(ctx, m, prod))
+        local surplus = prod - u
+        local ev = surplus > 1e-9 and Planner.Exit(ctx, m, surplus) or 0
+        val[spell] = val[spell] or {}
+        val[spell][m] = (u * keep + surplus * ev) / prod
+      end
+    end
+  end
+  return val
+end
+
+-- One run of D-002's per-point argmin (passes: plan, reprice at the planned quantities, plan again). Returns
+-- choice[s] = { spell, p, cost, how, score } for every point with an eligible recipe; a point with none is a hole. The
+-- reprice pass counts crafts only up to the first hole, where the route stops.
+local function Argmin(ctx, L, cands, from, to)
+  local crafts, choice, chain = {}, {}, nil
+  for pass = 1, Planner.PASSES do
+    if pass > 1 and ctx.chain ~= false then chain = Planner.Chain(ctx, L, cands, choice, from, to, crafts) end
     local cost = {}
     for _, spell in ipairs(cands) do
-      cost[spell] = Planner.CraftCost(ctx, spell, L.recipes[spell], crafts[spell] or Planner.FIRST_GUESS)
+      local mv = chain and chain[spell]
+      local cx = mv and setmetatable({ matValue = mv }, { __index = ctx }) or ctx
+      cost[spell] = Planner.CraftCost(cx, spell, L.recipes[spell], crafts[spell] or Planner.FIRST_GUESS)
     end
     choice = {}
-    local n = {}
+    local n, open = {}, true
     for s = from, to - 1 do
       local best, bestScore, bestP, bestHow
       for _, spell in ipairs(cands) do
@@ -466,11 +657,133 @@ function Planner.Plan(ctx, prof, from, to)
           end
         end
       end
-      if not best then break end -- nothing craftable: the route stops here (the UI says why)
-      choice[s] = { spell = best, p = bestP, cost = cost[best], how = bestHow }
-      n[best] = (n[best] or 0) + 1 / bestP
+      if best then
+        choice[s] = { spell = best, p = bestP, cost = cost[best], how = bestHow, score = bestScore,
+                      chained = chain and chain[best] }
+        if open then n[best] = (n[best] or 0) + 1 / bestP end
+      else
+        open = false -- nothing craftable: the route stops here (the UI says why)
+      end
     end
     crafts = n
+  end
+  return choice
+end
+
+-- What a recipe item costs this character (D-021): 0 when it is in the bags or bank (ctx.haveItem), else a vendor
+-- price a merchant scan saw, else the cheapest listed unit at the buy houses (/athanor house). Returns price, src
+-- ("bags" | "vendor" | "ah"), house; nil when nothing sells it.
+function Planner.RecipePrice(ctx, r)
+  local id = r.pi
+  local L = Planner.Data()
+  if not (id and L) then return nil end
+  if ctx.haveItem then
+    local n = ctx.haveItem(id)
+    if type(n) == "number" and n > 0 then return 0, "bags" end
+  end
+  local v = ctx.vendor and ctx.vendor[id]
+  if v then return v, "vendor" end
+  local it = L.items[id]
+  local best, house
+  for _, h in ipairs(Houses(ctx)) do
+    local lad = it and it[h]
+    if type(lad) == "table" and #lad >= 2 and (not best or lad[2] < best) then best, house = lad[2], h end
+  end
+  if best then return best, "ah", house end
+  return nil
+end
+
+local function Reach(choice, from, to)
+  local s = from
+  while s < to and choice[s] do s = s + 1 end
+  return s
+end
+
+-- Recipe items worth buying (D-021): a greedy unlock on top of the per-point plan. For each buyable item recipe the
+-- character can learn in the band, its points W are those where it beats the current choice (D-002's score), priced
+-- at the crafts W takes. It pays when the money it saves on W (current cost/P minus its cost/P, below the route's
+-- reach) exceeds its price, or when it carries the route past a point nothing else covers. The best is bought (longer
+-- reach first, then the larger saving net of price), the choice updated, and the search repeats (MAX_BUYS). Returns
+-- { [spell] = { spell, r, price, src, house } }. Mutates `choice`.
+function Planner.Unlocks(ctx, prof, from, to, choice)
+  local L = Planner.Data()
+  local bought = {}
+  if not (ctx.buyRecipes and L) then return bought end
+  local pool = {}
+  for spell, r in pairs(L.recipes) do
+    if r.p == prof and r.s == "item" and r.pi and r.gr > from and (r.l or 1) < to
+        and not (ctx.learned and ctx.learned[spell]) then
+      local price, src, house = Planner.RecipePrice(ctx, r)
+      if price then pool[#pool + 1] = { spell = spell, r = r, price = price, src = src, house = house } end
+    end
+  end
+  table.sort(pool, function(a, b) return a.spell < b.spell end)
+  for _ = 1, Planner.MAX_BUYS do
+    local reach, best = Reach(choice, from, to), nil
+    for _, c in ipairs(pool) do
+      local r = c.r
+      local function Wins(cost)
+        local win, crafts = {}, 0
+        for s = max(from, r.l or 1), min(to, r.gr) - 1 do
+          local p = Planner.Chance(r, s)
+          if p > 0 then
+            local cur = choice[s]
+            if not cur or Score(cost, p) < cur.score - 1e-9 then
+              win[s] = p
+              crafts = crafts + 1 / p
+            end
+          end
+        end
+        return win, crafts
+      end
+      local cost = not bought[c.spell] and Planner.CraftCost(ctx, c.spell, r, Planner.FIRST_GUESS)
+      if cost then
+        local win, crafts = Wins(cost)
+        local again = crafts > 0 and Planner.CraftCost(ctx, c.spell, r, crafts)
+        if again then
+          cost = again
+          win = Wins(cost)
+        end
+        local after = reach
+        while after < to and (choice[after] or win[after]) do after = after + 1 end
+        local saved = 0
+        for s, p in pairs(win) do
+          if s < reach then saved = saved + choice[s].cost / choice[s].p - cost / p end
+        end
+        local gain = saved - c.price
+        if after > reach or gain > 1e-9 then
+          if not best or after > best.after or (after == best.after and gain > best.gain + 1e-9) then
+            best = { c = c, win = win, cost = cost, after = after, gain = gain }
+          end
+        end
+      end
+    end
+    if not best then break end
+    bought[best.c.spell] = best.c
+    for s, p in pairs(best.win) do
+      choice[s] = { spell = best.c.spell, p = p, cost = best.cost, how = "buy", score = Score(best.cost, p) }
+    end
+  end
+  return bought
+end
+
+-- The route for profession `prof` from skill `from` to `to` (exclusive). Returns steps:
+--   { spell, r, from, to, crafts, cost, colour (at the step's start), how,
+--     recipe = { item, price, src, house } (the step that buys a recipe item, D-021), recipeShare (its price share) }
+-- and totals { crafts, cost (recipe prices included), reached, recipes = { bought entries } }.
+function Planner.Plan(ctx, prof, from, to)
+  local L = Planner.Data()
+  local steps, totals = {}, { crafts = 0, cost = 0, recipes = {} }
+  if not L or not from or not to or from >= to then return steps, totals end
+  local cands = {}
+  for spell, r in pairs(L.recipes) do
+    if r.p == prof and r.gr > from then cands[#cands + 1] = spell end
+  end
+  table.sort(cands) -- deterministic ties
+  local choice = Argmin(ctx, L, cands, from, to)
+  local bought = Planner.Unlocks(ctx, prof, from, to, choice)
+  if next(bought) then
+    choice = Argmin(setmetatable({ bought = bought }, { __index = ctx }), L, cands, from, to)
   end
   for s = from, to - 1 do
     local c = choice[s]
@@ -480,11 +793,29 @@ function Planner.Plan(ctx, prof, from, to)
       last.to = s + 1
     else
       last = { spell = c.spell, r = L.recipes[c.spell], from = s, to = s + 1, crafts = 0, cost = 0, how = c.how,
-               colour = Planner.Colour(L.recipes[c.spell], s) }
+               colour = Planner.Colour(L.recipes[c.spell], s), chained = c.chained }
       steps[#steps + 1] = last
     end
     last.crafts = last.crafts + 1 / c.p
     last.cost = last.cost + c.cost / c.p
+  end
+  -- D-021: each bought recipe's price is spread over the points it wins in the final route, so the steps' costs per
+  -- point and the total include it once. A recipe that ends up winning no point isn't bought.
+  local wins = {}
+  for _, st in ipairs(steps) do
+    if bought[st.spell] then wins[st.spell] = (wins[st.spell] or 0) + st.to - st.from end
+  end
+  for _, st in ipairs(steps) do
+    local b = bought[st.spell]
+    if b then
+      local share = b.price * (st.to - st.from) / wins[st.spell]
+      st.cost, st.recipeShare, st.recipeWins = st.cost + share, share, wins[st.spell]
+      if not b.listed then
+        b.listed = true
+        st.recipe = { item = b.r.pi, price = b.price, src = b.src, house = b.house }
+        totals.recipes[#totals.recipes + 1] = b
+      end
+    end
   end
   for _, st in ipairs(steps) do
     totals.crafts = totals.crafts + st.crafts

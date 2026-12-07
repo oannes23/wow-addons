@@ -68,18 +68,25 @@ function Panel.StepText(ctx, st, used)
     end
   elseif st.how == "learn~" then
     how = " · " .. L["learn at trainer (~level)"]
+  elseif st.how == "buy" then
+    how = " · " .. L["buy the recipe"]
   end
   local line1 = format("|c%s%d→%d|r  %s  %s  ×%d%s", COLOUR[st.colour] or COLOUR.grey, st.from, st.to,
     PerPoint(perPt), st.r.n, crafts, how)
   local parts = {}
+  local rc = st.recipe
+  if rc then -- the recipe item this step buys (D-021)
+    if rc.src == "bags" then
+      parts[#parts + 1] = format(L["use %s (in your bags)"], ItemName(rc.item))
+    else
+      parts[#parts + 1] = format(L["buy %s %s (%s)"], ItemName(rc.item), Money(rc.price),
+        rc.src == "vendor" and L["vendor"] or HouseName(rc.house))
+    end
+  end
   if st.spell == P.DISENCHANT then
-    local Ld = ns.LADDER
     for _, h in ipairs(ctx.houses) do
-      local de = Ld.de and Ld.de[h]
-      if type(de) == "table" then
-        local _, first = P.Filter4(de, ctx.deSkill or 0)
-        if first then parts[#parts + 1] = format(L["disenchant e.g. %s (%s)"], ItemName(first), L[HOUSE[h]] or h) break end
-      end
+      local _, first = P.DisenchantLadder(ctx, h, max(1, st.crafts))
+      if first then parts[#parts + 1] = format(L["disenchant e.g. %s (%s)"], ItemName(first), L[HOUSE[h]] or h) break end
     end
   else
     for _, b in ipairs(P.Shopping(ctx, st, Have, used)) do
@@ -89,7 +96,7 @@ function Panel.StepText(ctx, st, used)
         parts[#parts + 1] = format("%d %s %s (%s)", b.buy, ItemName(b.id), b.unit and Money(b.unit) or "?", where)
       end
     end
-    if #parts == 0 then parts[1] = L["all in your bags"] end
+    if #parts == (rc and 1 or 0) then parts[#parts + 1] = L["all in your bags"] end
   end
   if st.r.t and #st.r.t > 0 then parts[#parts + 1] = format(L["needs %s"], table.concat(st.r.t, ", ")) end
   return line1, "   " .. table.concat(parts, " · ")
@@ -155,7 +162,7 @@ function Panel.ExitsText(ctx, id)
       t = (e.why == "no" and L["disenchant: no"]) or (e.why == "enchanters" and format(L["disenchant %s (enchanters)"], Money(e.v)))
         or format("%s %s", L["disenchant"], Money(e.v))
     else t = format("%s %s", L["vendor"], Money(e.v)) end
-    local off = (e.how == "ah" and not ns.Planner.ExitOn(ctx, "ah")) or (e.how == "vendor" and not e.on)
+    local off = (e.how == "ah" and not e.on) or (e.how == "vendor" and not e.on)
       or (e.how == "de" and e.why == nil and not e.on)
     if off then t = t .. " " .. L["(off)"] end
     parts[#parts + 1] = t
@@ -211,6 +218,20 @@ function Panel.DetailLines(ctx, prof, st)
   local lines = {}
   local per = st.cost / max(1, st.to - st.from)
   lines[1] = format(L["Step %d→%d · %s · %s (expected cost per skill point)"], st.from, st.to, st.r.n, PerPoint(per))
+  if st.recipeShare then -- D-021: the recipe's one-off price, spread over the points it wins
+    local L1 = ns.LADDER.recipes[st.spell]
+    lines[#lines + 1] = format(L["Recipe %s: %s once, over the %d points it wins: %s of this step's cost"],
+      ItemName(L1.pi), Money(st.recipeShare * st.recipeWins / max(1, st.to - st.from)), st.recipeWins, PerPoint(st.recipeShare / max(1, st.to - st.from)))
+  end
+  if st.chained then -- D-023: what the route's later steps use of what this step makes, valued at the buy it avoids
+    local ids = {}
+    for m in pairs(st.chained) do ids[#ids + 1] = m end
+    table.sort(ids)
+    local parts = {}
+    for i = 1, min(3, #ids) do parts[#parts + 1] = format("%s %s", ItemName(ids[i]), Money(st.chained[ids[i]])) end
+    lines[#lines + 1] = format(L["Later steps use what this makes, counted at the purchase it saves: %s each"],
+      table.concat(parts, ", "))
+  end
   if st.r.o then
     lines[#lines + 1] = Panel.ExitsText(ctx, st.r.o)
     local sales, each = P.ExitPlan(ctx, st.r.o, Made(st))
@@ -262,9 +283,12 @@ end
 -- " · exits: DE, vendor" when any exit is switched off (D-017); "" otherwise.
 function Panel.ExitsHeader()
   local ex = ns.db and ns.db.exits
-  if type(ex) ~= "table" or (ex.ah ~= false and ex.de ~= false and ex.vendor ~= false) then return "" end
+  if type(ex) ~= "table" or (ex.ah114 ~= false and ex.ah117 ~= false and ex.de ~= false and ex.vendor ~= false) then
+    return ""
+  end
   local on = {}
-  if ex.ah ~= false then on[#on + 1] = L["AH"] end
+  if ex.ah114 ~= false then on[#on + 1] = L["Horde"] end
+  if ex.ah117 ~= false then on[#on + 1] = L["Blackwater"] end
   if ex.de ~= false then on[#on + 1] = L["DE"] end
   if ex.vendor ~= false then on[#on + 1] = L["vendor"] end
   return " · " .. format(L["exits: %s"], #on > 0 and table.concat(on, ", ") or L["none (products worth nothing)"])
@@ -317,6 +341,14 @@ function Panel.ShoppingList(ctx, steps, have, n)
   for _, e in ipairs(out) do
     local y = e.src == "de" and Yield(e.via, e.id)
     if y then e.qty = ceil(e.qty / y - 1e-9) end
+  end
+  -- D-021: recipe items the visible steps buy, one each: src "ah" with its house or "vendor", flagged `recipe = true`
+  -- (additive: Wuwei's reader keeps id/qty/house/src and drops the flag, so it searches it like any AH buy).
+  for i = 1, min(#steps, n or #steps) do
+    local rc = steps[i].recipe
+    if rc and rc.src ~= "bags" then
+      out[#out + 1] = { id = rc.item, qty = 1, house = rc.src == "ah" and rc.house or nil, src = rc.src, recipe = true }
+    end
   end
   return out
 end
@@ -527,6 +559,7 @@ end
 
 function Panel.Compute(state)
   local ctx = ns.Context(state)
+  ctx.haveItem = Have -- a recipe item already owned costs nothing (D-021)
   local target = Target(state)
   local steps, totals = ns.Planner.Plan(ctx, state.prof, state.skill, target)
   return ctx, steps, totals, target

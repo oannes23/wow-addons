@@ -9,8 +9,9 @@ local DEFAULTS = {
   version = 1,
   shown = true,          -- panel beside the profession window
   includeTrainer = true, -- plan with unlearned trainer recipes (marked Learn)
+  buyRecipes = true,     -- plan with recipe items bought at the AH or a vendor seen selling them (D-021)
   house = "both",        -- "both" | 114 | 117
-  exits = {},            -- { ah, de, vendor } = bool: which exits products may take (D-017); filled from EXITS below
+  exits = {},            -- { ah114, ah117, de, vendor } = bool: where products may go (D-017, D-022); filled from EXITS
   target = {},           -- [profession] = skill to plan to (else the current cap)
   trainer = {},          -- [recipe spell] = { skill, cost, level, at } from trainer visits (Scan.lua)
   trainerSeen = {},      -- [profession] = highest learn skill a scanned trainer listed (D-003)
@@ -21,7 +22,7 @@ local DEFAULTS = {
   -- shopping = { at, prof, name, items = { { id, qty, house, src, via }, ... } }: written by the panel (D-010)
 }
 
-local EXITS = { "ah", "de", "vendor" } -- D-017: all on unless switched off
+local EXITS = { "ah114", "ah117", "de", "vendor" } -- D-017/D-022: all on unless switched off
 
 local function InitDB()
   AthanorDB = AthanorDB or {}
@@ -30,6 +31,12 @@ local function InitDB()
     if db[k] == nil then db[k] = type(v) == "table" and {} or v end
   end
   if type(db.exits) ~= "table" then db.exits = {} end
+  if db.exits.ah ~= nil then -- 0.4.0's single AH switch becomes both houses' (D-022)
+    for _, k in ipairs({ "ah114", "ah117" }) do
+      if db.exits[k] == nil then db.exits[k] = db.exits.ah ~= false end
+    end
+    db.exits.ah = nil
+  end
   for _, k in ipairs(EXITS) do
     if db.exits[k] == nil then db.exits[k] = true end
   end
@@ -46,7 +53,7 @@ function ns.Context(state)
   return {
     houses = houses, learned = state and state.learned or {}, trainer = db.trainer, trainerSeen = db.trainerSeen,
     vendor = db.vendor, exits = db.exits,
-    deSkill = deSkill, includeTrainer = db.includeTrainer,
+    deSkill = deSkill, includeTrainer = db.includeTrainer, buyRecipes = db.buyRecipes ~= false,
   }
 end
 
@@ -54,18 +61,23 @@ local function Say(msg) print("|cffd08a3cAthanor|r: " .. msg) end
 ns.Say = Say
 
 local function Usage()
-  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · exit ah|de|vendor on|off · view route|profit|cooldowns · polestar · cd · cd forget NAME · debug"])
+  Say(L["/athanor (toggle panel) · target N · target cap · house both|horde|blackwater · trainer on|off · recipes on|off · exit horde|blackwater|ah|de|vendor on|off · view route|profit|cooldowns · polestar · cd · cd forget NAME · debug"])
 end
 
 
-local EXIT_ALIAS = { ah = "ah", auction = "ah", de = "de", disenchant = "de", vendor = "vendor" }
+-- exit names -> the switches they set (D-022: `ah` sets both houses)
+local EXIT_ALIAS = { horde = { "ah114" }, blackwater = { "ah117" }, ah = { "ah114", "ah117" }, auction = { "ah114", "ah117" },
+                     de = { "de" }, disenchant = { "de" }, vendor = { "vendor" } }
 
 -- "selling to: auction house on · disenchant on · vendor off" (D-017).
 local function ExitsLine()
   local ex = ns.db.exits
   local function S(k) return ex[k] ~= false and L["on"] or L["off"] end
-  local line = format(L["products sell to: auction house %s · disenchant %s · vendor %s"], S("ah"), S("de"), S("vendor"))
-  if ex.ah == false and ex.de == false and ex.vendor == false then line = line .. " · " .. L["products are worth nothing to the plan"] end
+  local line = format(L["products sell to: Horde AH %s · Blackwater AH %s · disenchant %s · vendor %s"], S("ah114"), S("ah117"),
+    S("de"), S("vendor"))
+  if ex.ah114 == false and ex.ah117 == false and ex.de == false and ex.vendor == false then
+    line = line .. " · " .. L["products are worth nothing to the plan"]
+  end
   return line
 end
 
@@ -90,13 +102,17 @@ local function Do(cmd, arg)
     Say(db.includeTrainer and L["planning with trainer recipes"] or L["planning with known recipes only"])
   elseif cmd == "exit" then
     local which, onoff = arg:match("^(%S+)%s*(%S*)$")
-    local key = EXIT_ALIAS[which or ""]
-    if which and not key then return Usage() end
-    if key then
+    local keys = EXIT_ALIAS[which or ""]
+    if which and not keys then return Usage() end
+    if keys then
       if onoff ~= "on" and onoff ~= "off" then return Usage() end
-      db.exits[key] = onoff == "on"
+      for _, k in ipairs(keys) do db.exits[k] = onoff == "on" end
     end
     Say(ExitsLine())
+  elseif cmd == "recipes" then
+    if arg ~= "on" and arg ~= "off" then return Usage() end
+    db.buyRecipes = arg == "on"
+    Say(db.buyRecipes and L["planning with recipes you can buy"] or L["planning without buying recipes"])
   elseif cmd == "polestar" then
     if ns.Star then ns.Star.ShowRoute() end
     return
@@ -143,9 +159,14 @@ local function OrreryOptions()
     { type = "toggle", label = L["Plan with trainer recipes"], get = function() return db.includeTrainer end,
       set = function(v) Do("trainer", v and "on" or "off") end,
       tip = L["Off plans with the recipes you already know."] },
-    { type = "toggle", label = L["Sell products at the AH"], get = function() return db.exits.ah ~= false end,
-      set = function(v) Do("exit", "ah " .. (v and "on" or "off")) end,
-      tip = L["Off: the plan never counts on auctioning what you craft (D-017)."] },
+    { type = "toggle", label = L["Plan with recipes to buy"], get = function() return db.buyRecipes ~= false end,
+      set = function(v) Do("recipes", v and "on" or "off") end,
+      tip = L["Recipe items from the AH (or a vendor you've seen sell them) when they pay for themselves (D-021)."] },
+    { type = "toggle", label = L["Sell at the Horde AH"], get = function() return db.exits.ah114 ~= false end,
+      set = function(v) Do("exit", "horde " .. (v and "on" or "off")) end,
+      tip = L["Off: the plan never counts on auctioning what you craft there (D-022)."] },
+    { type = "toggle", label = L["Sell at the Blackwater AH"], get = function() return db.exits.ah117 ~= false end,
+      set = function(v) Do("exit", "blackwater " .. (v and "on" or "off")) end },
     { type = "toggle", label = L["Disenchant products"], get = function() return db.exits.de ~= false end,
       set = function(v) Do("exit", "de " .. (v and "on" or "off")) end },
     { type = "toggle", label = L["Sell products to vendors"], get = function() return db.exits.vendor ~= false end,

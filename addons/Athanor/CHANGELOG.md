@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+- **The route can buy recipes.** When a recipe item (pattern, plans, formula…) on the auction house, or at a vendor you've seen sell it, saves more than it costs or carries the route past a gap, the route uses it: the step says `buy the recipe` and shows the purchase (`buy Pattern: … 3s (Blackwater)`), or `use … (in your bags)` if you already have it. Its price is spread over the skill points it wins, so the cost per point includes it once. Click **?** for the price, the points it wins and this step's share. Bought recipes go on Wuwei's shopping list and into the Polestar route. `/athanor recipes off` (or the Orrery menu) plans without buying recipes. Only the houses you buy at count (`/athanor house`).
+- **Separate selling switches for each auction house.** `/athanor exit horde off` or `/athanor exit blackwater off` (and the two Orrery rows) stop the plan counting on selling at that house; `/athanor exit ah off` still switches both. Your 0.4.0 setting carries over to both houses.
+- **Selling no longer follows `/athanor house`.** That setting is now only where you buy; where products sell is the selling switches. If you used `/athanor house horde` to mean you only visit Horde, also run `/athanor exit blackwater off`.
+- **Disenchanting follows the switches.** Dust and essences that later steps of your route use count at what buying them would cost (or what they'd sell for, if that's more), even with every exit off: using them yourself isn't selling. Only what's left over counts where you'd sell it (an auction house you've left on, or a vendor), or for nothing. The same goes for anything the route crafts and uses again (bars for later smelting or forging). Click **?** on such a step to see it. Disenchant steps may cost more than in 0.4.0, which valued some materials at Blackwater's asking prices.
+- Needs the new ladder data; with older data nothing can be bought and disenchanting is valued as in 0.4.0.
+
 ## 0.4.0
 - **Cost per skill point comes first.** Each step now leads with what a skill point costs (gold; green with a `+` when the step earns money), and the header shows the route's average.
 - **Options for every step.** A third line under each step names the next-cheapest recipes for the same skill range with their cost per point. Recipes you don't have yet are marked `(learn)` (trainer) or `(recipe)` (a recipe item). The route itself still only plans recipes you know or can learn at a trainer.

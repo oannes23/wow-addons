@@ -155,12 +155,16 @@ function Star.RouteSteps(ctx, steps)
   for i = 1, min(#steps, Star.MAX_STEPS) do
     local st = steps[i]
     local goals = {}
+    local rc = st.recipe
+    if rc and rc.src ~= "bags" then -- the recipe item the route buys (D-021)
+      goals[#goals + 1] = { t = "buy", item = rc.item, itemName = ItemName(rc.item), count = 1, optional = true }
+    end
     for _, b in ipairs(P.Shopping(ctx, st, Have, used)) do
       if b.buy > 0 then
         goals[#goals + 1] = { t = "buy", item = b.id, itemName = ItemName(b.id), count = b.need, optional = true }
       end
     end
-    if st.how == "learn" or st.how == "learn~" then goals[#goals + 1] = { t = "learn", spell = st.spell, spellName = st.r.n } end
+    if st.how == "learn" or st.how == "learn~" or st.how == "buy" then goals[#goals + 1] = { t = "learn", spell = st.spell, spellName = st.r.n } end
     local crafts = ceil(st.crafts - 1e-9)
     local craft = { t = "craft", spell = st.spell, spellName = st.r.n, count = crafts, untilSkill = st.to }
     if st.r.o then craft.item, craft.itemName = st.r.o, ItemName(st.r.o) end

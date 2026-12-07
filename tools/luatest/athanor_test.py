@@ -135,7 +135,7 @@ local _, ns = ...
 ns.LADDER = {
   generated = "g", build = "1.60.1.70959", houses = { 114, 117 }, demandDays = 3,
   prices = { [114] = "2026-11-20T05:00:00Z", [117] = "2026-11-19T08:00:00Z" },
-  professions = { [333] = "Enchanting", [197] = "Tailoring", [171] = "Alchemy", [164] = "Blacksmithing" },
+  professions = { [333] = "Enchanting", [197] = "Tailoring", [171] = "Alchemy", [164] = "Blacksmithing", [165] = "Leatherworking" },
   de = { [114] = { 3, 500, 900, 1, 5, 800, 901, 25 }, [117] = { 1, 50, 902, 100 } },
   recipes = {
     [7421] = { p = 333, n = "Runed Copper Rod", y = 5, g = 7, gr = 10, s = "auto", l = 1, o = 6218, q = 1, r = { 6217, 1, 247786, 1 } },
@@ -157,6 +157,10 @@ ns.LADDER = {
     [20003] = { p = 164, n = "Heavy Grinding Stone", y = 15, g = 20, gr = 25, s = "item", l = 10, pi = 30005, o = 30006, q = 1, r = { 30002, 1 } },
     [20004] = { p = 164, n = "Bronze Thing", y = 15, g = 20, gr = 25, s = "trainer", o = 30007, q = 1, r = { 30004, 2 } },
     [20005] = { p = 164, n = "Far Plans", y = 40, g = 50, gr = 60, s = "item", l = 40, pi = 30008, r = { 30004, 1 } },
+    -- Leatherworking 165 (0.5.0: recipes the route buys, D-021). Base kit 100c a point; Cured Hide 20c once learned.
+    [21001] = { p = 165, n = "Light Armor Kit", y = 30, g = 40, gr = 50, s = "auto", l = 1, r = { 31001, 1 } },
+    [21002] = { p = 165, n = "Cured Hide", y = 30, g = 40, gr = 50, s = "item", l = 5, pi = 31010, r = { 31002, 1 } },
+    [21004] = { p = 165, n = "Heavy Kit", y = 60, g = 65, gr = 70, s = "item", l = 45, pi = 31011, r = { 31001, 2 } },
   },
   items = {
     [6217] = { n = "Copper Rod", v = 124, [114] = { 1, 60 } },        -- vendor item also on the AH: never buy it there
@@ -187,6 +191,10 @@ ns.LADDER = {
     [30006] = { n = "Heavy Grinding Stone", vs = 50, d114 = 70 },
     [30007] = { n = "Bronze Thing" },
     [30008] = { n = "Plans: Far" },
+    [31001] = { n = "Light Leather", [114] = { 1000, 100 } },
+    [31002] = { n = "Salt Hide", [114] = { 1000, 20 } },
+    [31010] = { n = "Pattern: Cured Hide", [114] = { 1, 500 }, [117] = { 1, 300 } },
+    [31011] = { n = "Pattern: Heavy Kit", [114] = { 2, 1000 } },
   },
 }
 """
@@ -445,7 +453,10 @@ def test_exit_demand_cap_and_trainer_seen():
     assert abs(P.Exit(ctx(rt), 2569, 10) - (3 * 90 + 7 * 50) / 10) < 1e-9
     assert abs(P.Exit(ctx(rt), 2569, 200) - (3 * 90 + 100 * 50 + 97 * 20) / 200) < 1e-9
     assert abs(P.Exit(ctx(rt, deSkill=50), 2569, 200) - (3 * 90 + 100 * 50 + 97 * 35) / 200) < 1e-9
-    assert P.Exit(ctx(rt, houses=rt.table(117)), 2569, 5) == (3 * 90 + 2 * 20) / 5
+    # D-022: the buy houses no longer limit where a product sells; the per-house selling switches do
+    assert P.Exit(ctx(rt, houses=rt.table(117)), 2569, 5) == (3 * 90 + 2 * 50) / 5
+    assert P.Exit(ctx(rt, exits=rt.table_from({"ah114": False})), 2569, 5) == (3 * 90 + 2 * 20) / 5
+    assert P.Exit(ctx(rt, exits=rt.table_from({"ah117": False})), 2569, 5) == 50
     # a trainer seen up to 75 that didn't list the chest (est. learn 30): not a trainer recipe
     c = ctx(rt, trainerSeen=rt.table_from({333: 75}))
     out, _ = steps_of(rt, ns, c, 333, 60, 75)
@@ -830,7 +841,8 @@ def test_orrery_menu_runs_the_slash_paths():
     regs = list(g.REG.values())
     assert len(regs) == 1 and regs[0].e == "Orrery.Register" and regs[0].spec.addon == "Athanor"
     opts = {o.label: o for o in regs[0].spec.options.values()}
-    assert list(opts) == ["Panel", "View", "Buying at", "Plan with trainer recipes", "Sell products at the AH",
+    assert list(opts) == ["Panel", "View", "Buying at", "Plan with trainer recipes", "Plan with recipes to buy",
+                          "Sell at the Horde AH", "Sell at the Blackwater AH",
                           "Disenchant products", "Sell products to vendors", "Plan to your skill cap",
                           "Print cooldowns"], list(opts)  # no "Route in Polestar" without Polestar (D-020)
     db = ns.db
@@ -910,6 +922,32 @@ def test_generated_ladder_smoke():
     npi = sum(1 for r in Ld.recipes.values() if r.pi)
     dt = time.perf_counter() - t0
     print(f"generated ladder: options+detail for {nopt} steps in {dt:.2f}s; {nmiss} recipe-item lines; {npi} recipes carry pi")
+    # D-021 on the real ladder: buying recipes, from 1 to 300 with known recipes only (auto) and trainer recipes off
+    t0, nbuy, report = time.perf_counter(), 0, []
+    for prof in (333, 197, 171, 164, 165, 202, 186, 185, 129):
+        learned = rt.table_from({k: True for k, r in Ld.recipes.items() if r.p == prof and r.s == "auto"})
+        c0 = ctx(rt, learned=learned, includeTrainer=False, deSkill=300 if prof == 333 else None)
+        c1 = ctx(rt, learned=learned, includeTrainer=False, buyRecipes=True, deSkill=300 if prof == 333 else None)
+        _, t_0 = ns.Planner.Plan(c0, prof, 1, 300)
+        steps, t_1 = ns.Planner.Plan(c1, prof, 1, 300)
+        assert t_1.reached >= t_0.reached
+        if t_1.reached == t_0.reached:
+            assert t_1.cost <= t_0.cost + 1e-6, (prof, t_0.cost, t_1.cost)   # buying never makes the same reach dearer
+        nbuy += len(t_1.recipes)
+        report.append(f"{Ld.professions[prof]} {t_0.reached}->{t_1.reached} ({len(t_1.recipes)} recipes)")
+        for e in ns.Panel.ShoppingList(c1, steps, have, 9).values():
+            assert e.qty > 0 and e.src in ("ah", "de", "vendor")
+    # D-023 chain on the real ladder: never dearer than without it (same reach); print the ratio for the report
+    ratios = []
+    for prof in (333, 186, 164):
+        dk = 300 if prof == 333 else None
+        _, a = ns.Planner.Plan(ctx(rt, deSkill=dk), prof, 1, 300)
+        _, b = ns.Planner.Plan(ctx(rt, deSkill=dk, chain=False), prof, 1, 300)
+        if a.reached == b.reached:
+            assert a.cost <= b.cost + abs(b.cost) * 0.02 + 1, (prof, a.cost, b.cost)
+        ratios.append(f"{Ld.professions[prof]} {a.cost / b.cost:.2f}" if b.cost else Ld.professions[prof])
+    print("generated ladder: chained / unchained route cost:", ", ".join(ratios))
+    print(f"generated ladder: recipe buying in {time.perf_counter() - t0:.2f}s, {nbuy} bought: " + "; ".join(report))
     for k, r in Ld.recipes.items():
         if r.cd:
             ns.Planner.OneCraft(ctx(rt), r)  # must not raise; nil when unpriceable
@@ -961,30 +999,50 @@ def test_exit_switches_change_value_route_and_profit():
 
 
 def test_exit_switch_commands_persist_and_show():
-    rt, ns, g = boot(before="AthanorDB = { exits = { ah = false } }")
+    # 0.4.0 saved one AH switch: it becomes both houses' (D-022), the old key goes
+    rt, ns, g = boot(before="AthanorDB = { exits = { ah = false, vendor = false } }")
     db = ns.db
-    assert db.exits.ah is False and db.exits.de is True and db.exits.vendor is True  # missing keys filled on
-    g.SlashCmdList.ATHANOR("exit ah on")
-    assert db.exits.ah is True and "auction house on" in printed_last(g)
-    g.SlashCmdList.ATHANOR("exit vendor off")
-    assert db.exits.vendor is False and "vendor off" in printed_last(g)
+    assert db.exits.ah is None and db.exits.ah114 is False and db.exits.ah117 is False
+    assert db.exits.de is True and db.exits.vendor is False  # missing keys filled on, saved ones kept
+    rt5, ns5, g5 = boot(before="AthanorDB = { exits = { ah = true, ah117 = false } }")
+    assert ns5.db.exits.ah114 is True and ns5.db.exits.ah117 is False and ns5.db.exits.ah is None  # an explicit house wins
+    g.SlashCmdList.ATHANOR("exit ah on")                       # the shortcut sets both houses
+    assert db.exits.ah114 is True and db.exits.ah117 is True and "Horde AH on · Blackwater AH on" in printed_last(g)
+    g.SlashCmdList.ATHANOR("exit blackwater off")
+    assert db.exits.ah117 is False and db.exits.ah114 is True and "Blackwater AH off" in printed_last(g)
+    g.SlashCmdList.ATHANOR("exit horde off")
+    assert db.exits.ah114 is False
+    g.SlashCmdList.ATHANOR("exit vendor on")
     g.SlashCmdList.ATHANOR("exit bogus off")
     g.SlashCmdList.ATHANOR("exit de maybe")
-    assert db.exits.de is True and "exit ah|de|vendor" in printed_last(g)  # usage, nothing changed
+    assert db.exits.de is True and "exit horde|blackwater|ah|de|vendor" in printed_last(g)  # usage, nothing changed
     g.SlashCmdList.ATHANOR("exit")
-    assert "vendor off" in printed_last(g)
+    assert "Horde AH off" in printed_last(g)
     opts = {o.label: o for o in list(g.REG.values())[0].spec.options.values()}
-    assert opts["Sell products to vendors"].get() is False
-    opts["Sell products at the AH"].set(False)
-    assert db.exits.ah is False and opts["Sell products at the AH"].get() is False
+    assert opts["Sell at the Horde AH"].get() is False and opts["Sell at the Blackwater AH"].get() is False
+    opts["Sell at the Horde AH"].set(True)
+    assert db.exits.ah114 is True and db.exits.ah117 is False
+    opts["Sell at the Horde AH"].set(False)
     opts["Disenchant products"].set(False)
+    opts["Sell products to vendors"].set(False)
     assert db.exits.de is False and "products are worth nothing" in printed_last(g)
     opts["Sell products to vendors"].set(True)
     assert db.exits.vendor is True
-    assert ns.Context(None).exits.ah is False  # the planner context carries them
+    assert ns.Context(None).exits.ah114 is False  # the planner context carries them
+    # the recipe-buying switch (D-021)
+    assert db.buyRecipes is True and ns.Context(None).buyRecipes is True
+    g.SlashCmdList.ATHANOR("recipes off")
+    assert db.buyRecipes is False and ns.Context(None).buyRecipes is False and "without buying recipes" in printed_last(g)
+    assert opts["Plan with recipes to buy"].get() is False
+    opts["Plan with recipes to buy"].set(True)
+    assert db.buyRecipes is True
+    g.SlashCmdList.ATHANOR("recipes maybe")
+    assert db.buyRecipes is True
     bs_state(g, rt)
     open_panel(g)
     assert "exits: vendor" in ns.Panel.frame.h3.text, ns.Panel.frame.h3.text
+    g.SlashCmdList.ATHANOR("exit horde on")
+    assert "exits: Horde, vendor" in ns.Panel.frame.h3.text, ns.Panel.frame.h3.text
     g.SlashCmdList.ATHANOR("exit ah on")
     g.SlashCmdList.ATHANOR("exit de on")
     assert "exits:" not in ns.Panel.frame.h3.text
@@ -1228,6 +1286,224 @@ def test_polestar_errors_are_contained():
     assert "refused Athanor's route planner" in printed_last(g4)
 
 
+# ---- 0.5.0: recipes the route buys (D-021), per-house selling switches (D-022), switch-aware disenchanting (D-023)
+
+def lw(rt, **kw):
+    base = {"buyRecipes": True, "includeTrainer": False}
+    base.update(kw)
+    return ctx(rt, **base)
+
+
+def test_recipe_bought_when_it_pays_and_amortised():
+    rt, ns, g = boot()
+    P = ns.Planner
+    # 1-20: the kit is 100c a point everywhere (orange); Cured Hide (learn 5) is 20c: 15 points x 80c = 1200c saved > 300c
+    steps, totals = P.Plan(lw(rt), 165, 1, 20)
+    got = [(st.r.n, st["from"], st.to, st.how) for st in steps.values()]
+    assert got == [("Light Armor Kit", 1, 5, "known"), ("Cured Hide", 5, 20, "buy")], got
+    st = steps[2]
+    rc = st.recipe
+    assert (rc.item, rc.price, rc.src, rc.house) == (31010, 300, "ah", 117)  # cheapest buy house (Blackwater 3s)
+    assert st.recipeShare == 300 and st.recipeWins == 15 and abs(st.cost - (15 * 20 + 300)) < 1e-9  # 40c a point
+    assert abs(totals.cost - (4 * 100 + 15 * 20 + 300)) < 1e-9 and len(totals.recipes) == 1
+    # the price is spread over the points it wins: two steps of the same recipe share it by their points
+    # (one buy, one shopping entry); here the 15 points are one step, so all 300c land on it
+    # its learn skill gates it (5), and it isn't worth it for 1-8: 3 points x 80c = 240c < 300c
+    steps2, _ = P.Plan(lw(rt), 165, 1, 8)
+    assert [st.r.n for st in steps2.values()] == ["Light Armor Kit"]
+    steps3, _ = P.Plan(lw(rt), 165, 1, 9)  # 4 points x 80c = 320c > 300c: bought, the whole price on its 4 points
+    assert steps3[2].recipe and abs(steps3[2].cost - (4 * 20 + 300)) < 1e-9
+    # switched off, or learned already: no purchase
+    assert [st.r.n for st in P.Plan(lw(rt, buyRecipes=False), 165, 1, 20)[0].values()] == ["Light Armor Kit"]
+    known, _ = P.Plan(lw(rt, learned=rt.table_from({21002: True})), 165, 1, 20)
+    assert len(known) == 1 and known[1].r.n == "Cured Hide" and known[1].how == "known" and known[1].recipe is None
+    assert known[1].recipeShare is None
+    # /athanor house horde: the Horde price (500c) still pays; a vendor seen selling it wins; owned is free
+    rc = P.Plan(lw(rt, houses=rt.table(114)), 165, 1, 20)[0][2].recipe
+    assert (rc.price, rc.src, rc.house) == (500, "ah", 114)
+    rc = P.Plan(lw(rt, vendor=rt.table_from({31010: 50})), 165, 1, 20)[0][2].recipe
+    assert (rc.price, rc.src, rc.house) == (50, "vendor", None)
+    owned = P.Plan(lw(rt, haveItem=rt.eval("function(id) if id == 31010 then return 1 end return 0 end")), 165, 1, 20)[0]
+    assert owned[2].recipe.src == "bags" and owned[2].recipe.price == 0
+    # its learn skill gates it, then: nobody lists it and no vendor seen: not buyable
+    ns.LADDER["items"][31010] = rt.eval("{ n = 'Pattern: Cured Hide' }")
+    assert [st.r.n for st in P.Plan(lw(rt), 165, 1, 20)[0].values()] == ["Light Armor Kit"]
+
+
+def test_recipe_bought_to_carry_the_route_past_a_hole():
+    rt, ns, g = boot()
+    P = ns.Planner
+    # 40-60: the kit greys at 50 and nothing else covers 50-59; Heavy Kit (learn 45, 2 leather) does, at 10s
+    base, t0 = P.Plan(lw(rt, buyRecipes=False), 165, 40, 60)
+    assert t0.reached == 50
+    steps, t1 = P.Plan(lw(rt), 165, 40, 60)
+    assert t1.reached == 60 and any(st.r.n == "Heavy Kit" and st.recipe and st.recipe.price == 1000 for st in steps.values())
+
+
+def test_recipe_purchase_line_shopping_list_and_wuwei():
+    rt, ns, g = boot()
+    g.prof.child = rt.table_from({"professionID": 165, "skillLevel": 1, "maxSkillLevel": 20})
+    g.prof.base = rt.table_from({"professionID": 165, "skillLevel": 1, "maxSkillLevel": 20})
+    ns.db.includeTrainer = False
+    open_panel(g)
+    f = ns.Panel.frame
+    row = f.steps[2]
+    assert "Cured Hide" in row.a.text and "buy the recipe" in row.a.text and "40c/pt" in row.a.text, row.a.text
+    assert "buy Pattern: Cured Hide 3s (Blackwater)" in row.b.text, row.b.text
+    assert row.button.shown is False  # not learned yet: no Open
+    row.more.scripts.OnClick()
+    text = "\n".join(f.detail[i].text for i in range(1, 12))
+    assert "Recipe Pattern: Cured Hide: 3s once, over the 15 points it wins" in text, text
+    items = [(e.id, e.qty, e.house, e.src, e.recipe) for e in ns.db.shopping["items"].values()]
+    assert (31010, 1, 117, "ah", True) in items, items
+    shop_src = ROOT.parent / "Wuwei" / "Shop.lua"
+    if shop_src.exists():  # Wuwei's reader (unchanged) keeps it as an AH buy at Blackwater
+        wns = rt.eval("{ L = setmetatable({}, { __index = function(_, k) return k end }), Plan = { Colorize = function(a, b) return b end } }")
+        rt.execute("return loadstring(...)", shop_src.read_text(encoding="utf-8"), "@Shop.lua")("Wuwei", wns)
+        lst = wns.Shop.Read(ns.db)
+        assert any(e.id == 31010 and e.src == "ah" and e.house == 117 and e.qty == 1 for e in lst["items"].values())
+        res = wns.Shop.Build(lst, 117)
+        assert any(r.id == 31010 for r in res.rows.values())
+    # Polestar's route guide buys the pattern and learns it before the craft
+    guide_steps = list(ns.Star.RouteSteps(ns.Context(ns.Scan.State()), ns.Panel.Compute(ns.Scan.State())[1]).values())
+    goals = [(x.t, x.item, x.spell) for x in guide_steps[1].goals.values()]
+    assert goals[0] == ("buy", 31010, None) and ("learn", None, 21002) in goals and goals[-1][0] == "craft", goals
+
+
+def test_per_house_selling_switches_route_and_profit():
+    rt, ns, g = boot()
+    P = ns.Planner
+    off = lambda **kw: rt.table_from(kw)  # noqa: E731
+    learned = lambda: rt.table_from({20001: True, 20002: True})  # noqa: E731
+    # Rough Grinding Stone sells only at Horde: switching Blackwater off changes nothing, Horde off flips the route
+    out, _ = steps_of(rt, ns, ctx(rt, learned=learned(), includeTrainer=False, exits=off(ah117=False)), 164, 15, 25)
+    assert out[0][0] == "Rough Grinding Stone"
+    out, _ = steps_of(rt, ns, ctx(rt, learned=learned(), includeTrainer=False, exits=off(ah114=False)), 164, 15, 25)
+    assert out[0][0] == "Copper Chain"
+    # selling no longer follows the buy houses (D-022): buying at Blackwater only still sells the stone at Horde
+    assert P.Exit(ctx(rt, houses=rt.table(117)), 30001, 1) == 40
+    # profit: Minor Healing Potion sells at both houses; each switch removes its house from the sales
+    c = lambda **kw: ctx(rt, learned=rt.table_from({2330: True}), **kw)  # noqa: E731
+    houses = lambda v: {x.house for x in v.sales.values() if x.house}  # noqa: E731
+    assert houses(P.Value(c(), 2330, ns.LADDER.recipes[2330])) == {114, 117}
+    v = P.Value(c(exits=off(ah114=False)), 2330, ns.LADDER.recipes[2330])
+    assert v is None or houses(v) <= {117}
+    v = P.Value(c(exits=off(ah117=False)), 2330, ns.LADDER.recipes[2330])
+    assert v is None or houses(v) <= {114}
+    opts = list(P.ExitOptions(ctx(rt, exits=off(ah117=False)), 2569)[0].values())
+    assert [(e.how, e.house, e.on) for e in opts if e.how == "ah"] == [("ah", 114, True), ("ah", 117, False)]
+
+
+def test_disenchanting_values_materials_through_the_switches():
+    rt, ns, g = boot()
+    P, Ld = ns.Planner, ns.LADDER
+    # without dg (an older ladder): the pipeline's net rows, as before
+    assert P.CraftCost(ctx(rt, deSkill=1), 13262, Ld.recipes[13262], 3) == 500
+    # D-023 data: gross fodder rows, the fodder's yield (2 dust per disenchant), dust's own exits
+    Ld.dg = rt.eval("{ [114] = { 3, 900, 900, 1 } }")
+    Ld["items"][900] = rt.eval("{ n = 'Fodder Bracers', y = { 10940, 200 } }")
+    dust = Ld["items"][10940]
+    dust.a114, dust.c114, dust.vs = 300, 50, 5
+    c = lambda **kw: ctx(rt, deSkill=1, **kw)  # noqa: E731
+    assert P.CraftCost(c(), 13262, Ld.recipes[13262], 1) == 900 - 2 * 300            # dust sells at Horde
+    assert P.CraftCost(c(exits=rt.table_from({"ah114": False})), 13262, Ld.recipes[13262], 1) == 900 - 2 * 5  # only vendor
+    assert P.CraftCost(c(exits=rt.table_from({"ah114": False, "vendor": False})), 13262, Ld.recipes[13262], 1) == 900
+    lad, first, _rows = P.DisenchantLadder(c(), 114, 1)
+    assert list(lad.values()) == [3, 300] and first == 900
+    # a disenchanted product follows the same switches: Linen Cloak yields half a dust
+    Ld["items"][2569].y = rt.table(10940, 50)
+    assert P.Exit(c(), 2569, 10) == 150                     # DE at 0.5 x 300 beats every AH exit
+    assert P.Exit(c(exits=rt.table_from({"ah114": False})), 2569, 10) == (3 * 90 + 7 * 20) / 10  # dust only vendors: 2.5c
+    de = [e for e in P.ExitOptions(c(), 2569)[0].values() if e.how == "de"][0]
+    assert de.v == 150
+    # a yield naming a material the ladder lacks: back to the pipeline's d<h>
+    Ld["items"][2569].y = rt.table(424242, 100)
+    assert P.Exit(c(exits=rt.table_from({"ah114": False, "ah117": False, "vendor": False})), 2569, 1) == 35
+
+
+CHAIN_LADDER = """{
+  generated = "g", build = "b", houses = { 114 }, demandDays = 3, prices = { [114] = "g" },
+  professions = { [333] = "Enchanting", [186] = "Mining" },
+  de = { [114] = { 100, -100, 50002, 1 } },
+  dg = { [114] = { 100, 300, 50002, 1 } },
+  recipes = {
+    [13262] = { p = 333, n = "Disenchant", y = 10, g = 10, gr = 10, s = "auto", l = 1 },
+    [50010] = { p = 333, n = "Enchant Dust Thing", y = 40, g = 40, gr = 41, s = "auto", l = 1, r = { 50001, 1 } },
+    [50020] = { p = 186, n = "Smelt Bar", y = 30, g = 30, gr = 31, s = "auto", l = 1, o = 50021, q = 1, r = { 50022, 1 } },
+    [50030] = { p = 186, n = "Forge Thing", y = 30, g = 30, gr = 31, s = "auto", l = 1, r = { 50021, 1 } },
+  },
+  items = {
+    [50001] = { n = "Dust", [114] = { 1000, 200 }, a114 = 120, c114 = 1000 },
+    [50002] = { n = "Fodder", [114] = { 100, 300 }, y = { 50001, 200 } },
+    [50021] = { n = "Bar", [114] = { 1000, 50 }, a114 = 30, c114 = 1000 },
+    [50022] = { n = "Ore", [114] = { 1000, 10 } },
+  },
+}"""
+
+
+def test_chained_disenchant_materials_the_route_uses():
+    # D-023 (chain): dust the route's later enchants use counts at the purchase it avoids, the surplus at its exits
+    rt, ns, g = boot()
+    ns.LADDER = rt.eval(CHAIN_LADDER)
+    P = ns.Planner
+    c = lambda **kw: ctx(rt, houses=rt.table(114), deSkill=1, **kw)  # noqa: E731
+    # 1-10 Disenchant (9 casts, 18 dust), 10-40 the enchant needs 30 dust: all 18 used, credited at 200 (not 120)
+    steps, t = P.Plan(c(), 333, 1, 40)
+    got = [(st.r.n, st["from"], st.to) for st in steps.values()]
+    assert got == [("Disenchant", 1, 10), ("Enchant Dust Thing", 10, 40)], got
+    assert abs(steps[1].cost - 9 * (300 - 2 * 200)) < 1e-6 and abs(steps[2].cost - 30 * 200) < 1e-6
+    assert steps[1].chained[50001] == 200
+    _, t0 = P.Plan(c(chain=False), 333, 1, 40)                       # without the chain: dust at its exit
+    assert abs(t0.cost - (9 * (300 - 2 * 120) + 30 * 200)) < 1e-6 and t.cost < t0.cost
+    # 1-15: only 5 used, 13 surplus at the exit (120): (5 x 200 + 13 x 120) / 18 per dust
+    steps, t = P.Plan(c(), 333, 1, 15)
+    each = (5 * 200 + 13 * 120) / 18
+    assert abs(steps[1].chained[50001] - each) < 1e-9 and abs(steps[1].cost - 9 * (300 - 2 * each)) < 1e-6
+    # every exit off: the used dust still counts (using it isn't an exit), the surplus counts for nothing
+    off = rt.table_from({"ah114": False, "ah117": False, "de": False, "vendor": False})
+    steps, t = P.Plan(c(exits=off), 333, 1, 15)
+    assert [st.r.n for st in steps.values()] == ["Disenchant", "Enchant Dust Thing"]
+    assert abs(steps[1].chained[50001] - 5 * 200 / 18) < 1e-9
+    _, t0 = P.Plan(c(exits=off, chain=False), 333, 1, 15)             # unchained, DE is worthless: all enchants
+    assert abs(t0.cost - 14 * 200) < 1e-6 and abs(t.cost - (9 * (300 - 2 * 5 * 200 / 18) + 5 * 200)) < 1e-6
+    # the detail pane says so
+    text = "\n".join(ns.Panel.DetailLines(c(), 333, P.Plan(c(), 333, 1, 15)[0][1])[0].values())
+    assert "Later steps use what this makes" in text and "Dust" in text, text
+
+
+def test_chain_never_credits_a_unit_twice_and_covers_crafted_reagents():
+    rt, ns, g = boot()
+    ns.LADDER = rt.eval(CHAIN_LADDER)
+    P, Ld = ns.Planner, ns.LADDER
+    c = ctx(rt, houses=rt.table(114), deSkill=1)
+    # Disenchant 1-4, enchant 5-6, Disenchant 7-9, enchant 10-14: the second DE step covers the 5 after it, the first
+    # only the 2 between (not those 5 again): 7 of 14 dust used
+    plan = {}
+    for s in range(1, 15):
+        plan[s] = rt.table_from({"spell": 13262 if s <= 4 or 7 <= s <= 9 else 50010, "p": 1})
+    val = P.Chain(c, Ld, rt.table(13262, 50010), rt.table_from(plan), 1, 15, rt.table())
+    assert abs(val[13262][50001] - (7 * 200 + 7 * 120) / 14) < 1e-9
+    # when selling nets more than buying costs, a used unit counts at the exit (you'd sell yours, buy the route's)
+    Ld["items"][50001].a114 = 250
+    assert abs(P.Chain(c, Ld, rt.table(13262, 50010), rt.table_from(plan), 1, 15, rt.table())[13262][50001] - 250) < 1e-9
+    Ld["items"][50001].a114 = 120
+    # a producer whose need comes before it gets nothing
+    plan = {s: rt.table_from({"spell": 50010 if s <= 5 else 13262, "p": 1}) for s in range(1, 10)}
+    assert P.Chain(c, Ld, rt.table(13262, 50010), rt.table_from(plan), 1, 10, rt.table())[13262] is None
+    # crafted reagents chain too (bars for a later forge): 4 bars made, 5 needed: all at the buy price (50 > exit 30)
+    plan = {s: rt.table_from({"spell": 50020 if s <= 4 else 50030, "p": 1}) for s in range(1, 10)}
+    assert P.Chain(c, Ld, rt.table(50020, 50030), rt.table_from(plan), 1, 10, rt.table())[50020][50021] == 50
+    # an unpicked producer is credited against the demand nothing picked covers, at its first-guess crafts (10 bars,
+    # 9 needed): (9 x 50 + 1 x 30) / 10
+    plan = {s: rt.table_from({"spell": 50030, "p": 1}) for s in range(1, 10)}
+    assert abs(P.Chain(c, Ld, rt.table(50020, 50030), rt.table_from(plan), 1, 10, rt.table())[50020][50021] - 48) < 1e-9
+    # and the route picks the smelt before the forge once the bars count at the buy they save
+    ns.LADDER.recipes[50020].gr = 5
+    ns.LADDER.recipes[50020].y = 5
+    steps, _ = P.Plan(c, 186, 1, 20)
+    assert [st.r.n for st in steps.values()] == ["Smelt Bar", "Forge Thing"]
+
+
 def main():
     test_chance_colour_and_learn_estimate()
     test_ladder_cost_and_filter4()
@@ -1262,6 +1538,13 @@ def main():
     test_polestar_absent_and_version_mismatch()
     test_polestar_present_guide_me_source_and_route()
     test_polestar_errors_are_contained()
+    test_recipe_bought_when_it_pays_and_amortised()
+    test_recipe_bought_to_carry_the_route_past_a_hole()
+    test_recipe_purchase_line_shopping_list_and_wuwei()
+    test_per_house_selling_switches_route_and_profit()
+    test_disenchanting_values_materials_through_the_switches()
+    test_chained_disenchant_materials_the_route_uses()
+    test_chain_never_credits_a_unit_twice_and_covers_crafted_reagents()
     test_generated_ladder_smoke()
     print("Athanor harness: OK")
 

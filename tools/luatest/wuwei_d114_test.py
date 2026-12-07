@@ -118,6 +118,36 @@ def test_augur_provider_and_fallback():
         assert ("Used in" in texts) is expect, (shift, texts)
 
 
+REAGENT_OF = """
+return function(ns)
+  ns.USES.reagentOf = { [7001] = "165:150:5002:9102,165:20:5003:9103,171:40:5001:9101,197:300:5004:9104,165:60:5009:9109,165:1:5010:9110",
+    [7004] = "185:5:6100:9400" }
+end
+"""
+
+
+def test_reagent_of_is_preferred_and_unfiltered():
+    rt, ns, g = boot()
+    rt.execute(REAGENT_OF)(ns)
+    texts = [t for t, _ in rows(ns, 7001)]
+    i = texts.index("Leatherworking")
+    assert texts[i + 1:i + 5] == ["150  Spell Boots", "60  item 9109", "20  item 9103", "1  item 9110"], texts
+    assert "Cooking" not in texts and "300  Spell Robe" in texts and "40  Spell Draught" in texts   # not the USES rows
+    assert rows(ns, 7004)[-1] == ("5  item 9400", 1)                                  # an item that only reagentOf knows
+    assert rows(ns, 7003) is None                                                     # reagentOf present: no row fallback
+    assert rows(ns, 7002) is None
+
+
+def test_old_format_falls_back_to_the_uses_rows():
+    rt, ns, g = boot()
+    assert ns.USES.reagentOf is None
+    assert len(rows(ns, 7001)) > 10, rows(ns, 7001)
+    assert rows(ns, 7003)[-1] == ("5  Output Sash", 1), rows(ns, 7003)
+    rt.execute(REAGENT_OF)(ns)
+    rt.eval("function(ns) ns.USES.reagentOf = 5 end")(ns)                               # junk: still the fallback, no error
+    assert rows(ns, 7003)[-1] == ("5  Output Sash", 1)
+
+
 def test_static_rules():
     text = (p1.ROOT / "UsedIn.lua").read_text()
     assert "Data/Uses" not in text and "supply" not in text.lower()                        # nothing copied from the pipeline

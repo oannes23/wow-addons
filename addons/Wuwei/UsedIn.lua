@@ -1,10 +1,11 @@
 -- "Used in" block (SPEC D-114): the recipes an item is a reagent in, by profession, highest skill first. Names and skill
--- only, no prices (Exits.lua's block already prices the best crafts). Data: ns.USES, which the pipeline FILTERS: at most
--- three recipes per item, only ones with a craft value (SPEC D-114), so this is "the crafts we track", not every recipe.
+-- only, no prices (Exits.lua's block already prices the best crafts). Data (SPEC D-114): ns.USES.reagentOf[item], an
+-- unfiltered "prof:req:spell:out,..." string of every recipe that uses the item; an older Uses.lua without it falls
+-- back to ns.USES.items, which the pipeline FILTERS (at most three priced recipes per item).
 local _, ns = ...
 local L = ns.L
 
-local type, ipairs, pcall, sort, format = type, ipairs, pcall, table.sort, string.format
+local type, ipairs, pcall, sort, format, gmatch, tonumber = type, ipairs, pcall, table.sort, string.format, string.gmatch, tonumber
 
 local UsedIn = {}
 ns.UsedIn = UsedIn
@@ -16,16 +17,25 @@ local GOLD, PROF, WHITE = { 1, 0.82, 0 }, { 0.6, 0.8, 1 }, { 1, 1, 1 }
 local cache, cacheOf, cached = {}, nil, 0
 
 -- Pure and cached per item id: { { prof = skillLine, recipes = { { req, out, spell } sorted by skill, highest first } },
--- ... } with the professions ordered by their highest recipe skill. nil when the item has no recipe in USES.
+-- ... } with the professions ordered by their highest recipe skill. nil when the item has no recipe in the data.
 function UsedIn.Groups(id)
   local U = ns.USES
   if type(id) ~= "number" or not (ns.Exits and U) then return nil end
   if cacheOf ~= U then cache, cacheOf, cached = {}, U, 0 end
   local hit = cache[id]
   if hit ~= nil then return hit or nil end
-  local d = ns.Exits.Decode(id)
+  local list, index = nil, type(U.reagentOf) == "table" and U.reagentOf
+  if index then -- complete index: an item it lacks is used by no recipe
+    list = {}
+    for prof, req, spell, out in gmatch(type(index[id]) == "string" and index[id] or "", "(%d+):(%d+):(%d+):(%d+)") do
+      list[#list + 1] = { prof = tonumber(prof), req = tonumber(req), spell = tonumber(spell), out = tonumber(out) }
+    end
+  else
+    local d = ns.Exits.Decode(id) -- fallback: the filtered recipe rows of the old format
+    list = d and d.recipes or {}
+  end
   local byProf, groups = {}, {}
-  for _, r in ipairs(d and d.recipes or {}) do
+  for _, r in ipairs(list) do
     local g = byProf[r.prof]
     if not g then g = { prof = r.prof, recipes = {} } byProf[r.prof] = g groups[#groups + 1] = g end
     g.recipes[#g.recipes + 1] = { req = r.req, out = r.out, spell = r.spell }

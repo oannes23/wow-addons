@@ -161,6 +161,14 @@ local function QueueUpdate()
   end
 end
 
+-- Polestar loads before us (OptionalDeps) but is only trusted at login: its guide moves re-ask the bags (D-013).
+local polestarHooked = false
+local function HookPolestar()
+  if polestarHooked or not (ns.Polestar and ns.Polestar.Available()) then return end
+  polestarHooked = true
+  ns.Polestar.Subscribe(QueueUpdate)
+end
+
 local function Login()
   ns.me = ns.CharKey()
   local rec = ns.Rec()
@@ -202,6 +210,7 @@ local itemInfoPending = false
 local handlers = {}
 function handlers.PLAYER_ENTERING_WORLD()
   if not ns.me then Login() end
+  HookPolestar()
 end
 function handlers.PLAYER_MONEY()
   local rec = ns.Rec()
@@ -213,6 +222,9 @@ function handlers.BAG_UPDATE()
   if ns.bag then ns.bag.stale = true end -- tags check slots against the client until the next scan
 end
 function handlers.BAG_UPDATE_DELAYED() QueueUpdate() end
+function handlers.QUEST_LOG_UPDATE() -- D-013: Polestar's answer follows the quest log; only worth a rescan when it is there
+  if ns.Polestar and ns.Polestar.Available() then QueueUpdate() end
+end
 function handlers.PLAYER_EQUIPMENT_CHANGED() QueueUpdate() end -- upgrade verdicts follow what you wear
 function handlers.MAIL_INBOX_UPDATE()
   if ns.Session.open.mail then Snapshot("mail") end

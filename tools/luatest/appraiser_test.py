@@ -23,7 +23,7 @@ from pathlib import Path
 import lupa.lua51 as lua51
 
 ROOT = Path(__file__).resolve().parents[2] / "addons" / "Appraiser"
-FILES = ["Locales/enUS.lua", "Value.lua", "House.lua", "Gear.lua", "Inventory.lua", "Session.lua", "Rewards.lua", "Tags.lua",
+FILES = ["Locales/enUS.lua", "Value.lua", "Polestar.lua", "House.lua", "Gear.lua", "Inventory.lua", "Session.lua", "Rewards.lua", "Tags.lua",
          "Panel.lua", "Core.lua"]
 
 MOCK = r"""
@@ -1010,12 +1010,82 @@ def test_carry_edits_overlay():
     assert first(ns.Tags.Carry()) is None
 
 
+POLESTAR_MOCK = """
+needed, messages, asked = { [100] = true }, {}, 0
+Polestar = { API = { version = VERSION, IsItemNeeded = function(id)
+  asked = asked + 1
+  if MODE == "error" then error("boom") end
+  if MODE == "nonbool" then return 1 end
+  if MODE == "secret" then return SECRET_BOOL end
+  return needed[id] == true
+end }, On = function(m, h) messages[#messages + 1] = { m = m, h = h } return #messages end, Off = function() end }
+"""
+
+
+def test_polestar_keep():
+    """D-013: a Polestar-needed item is keep ("a quest needs it") over AH/DE/vendor and `triage`; absent, another API version,
+    an erroring or non-boolean answer = no change; the rescan follows QUEST_LOG_UPDATE and Polestar's messages."""
+    def scene(setup):
+        rt, ns, g = boot(login=False)
+        g.contents[0] = rt.eval("{ size = 3, [1] = { itemID = 100, stackCount = 10 }, [2] = { itemID = 800, stackCount = 5 }, [3] = { itemID = 500, stackCount = 3 } }")
+        if setup:
+            rt.execute("VERSION, MODE = %s, %s" % setup)
+            rt.execute(POLESTAR_MOCK)
+        g.fire("PLAYER_ENTERING_WORLD", True, False)
+        return rt, ns, g
+
+    # absent: item 100 is an AH sale as before
+    rt, ns, g = scene(None)
+    assert ns.bag.verdicts[100].kind == "ah" and not ns.Polestar.Available() and ns.Polestar.Needed(100) is False
+    g.fire("QUEST_LOG_UPDATE")
+    n = len(g.afters)
+    g.fire("QUEST_LOG_UPDATE")
+    assert len(g.afters) == n                                  # no Polestar: a quest log event costs no scan
+    # present, version 1: kept, with the reason on the Bags row and the K tag
+    rt, ns, g = scene((1, '"ok"'))
+    v = ns.bag.verdicts[100]
+    assert v.kind == "keep" and v.why == "polestar", (v.kind, v.why)
+    assert ns.bag.verdicts[500].kind != "keep" or ns.bag.verdicts[500].why != "polestar"
+    assert ns.bag.verdicts[800].why == "consumable"           # other rules untouched
+    rows, footer = ns.Panel.BagLines(ns.bag)
+    assert any("keep: a quest needs it (Polestar)" in strip(r) for r in rows.values())
+    cb = g.ContainerFrameCombinedBags
+    cb.buttons = rt.table(g.MakeButton("item", 1, 0))
+    cb.UpdateItems(cb)
+    assert strip(list(g.overlaysOf(cb.buttons[1]).values())[0].text.text) == "K"
+    # `/appraiser triage` does not override a quest need
+    g.SlashCmdList.APPRAISER("triage item:100")
+    assert ns.bag.verdicts[100].why == "polestar"
+    # the quest is handed in: QUEST_LOG_UPDATE (and a Polestar message) rescans, the verdict returns to the AH
+    rt.execute("needed[100] = nil")
+    g.fire("QUEST_LOG_UPDATE")
+    g.runAfters()
+    assert ns.bag.verdicts[100].kind == "ah"
+    rt.execute("needed[100] = true")
+    msgs = [rt.eval("messages[%d].m" % i) for i in (1, 2, 3)]
+    assert msgs == ["GUIDE_CHANGED", "STEP_CHANGED", "TABS_CHANGED"], msgs
+    rt.execute("messages[2].h('x')")                            # a Polestar message queues one rescan
+    g.runAfters()
+    assert ns.bag.verdicts[100].why == "polestar"
+    # another API version, an erroring or odd answer: ignored
+    for setup in ((2, '"ok"'), (1, '"error"'), (1, '"nonbool"'), (1, '"secret"')):
+        rt, ns, g = scene(setup)
+        assert ns.bag.verdicts[100].kind == "ah", setup
+    rt, ns, g = scene((1, '"ok"'))
+    rt.execute("Polestar.API.IsItemNeeded = nil")
+    assert ns.Polestar.Needed(100) is False
+    rt.execute("Polestar = { API = 5 }")
+    assert ns.Polestar.Needed(100) is False and ns.Polestar.Available() is False
+    rt.execute("Polestar = nil")
+    assert ns.Polestar.Needed(100) is False
+
+
 TESTS = [test_value_exits_and_caps, test_post_deposit_minimum, test_value_disenchant_gate_and_binding, test_verdicts,
          test_net_worth_parts_share_one_cap, test_all_characters_valued_together, test_upgrades,
          test_bag_scan_tags_and_panel, test_sell_through_break_even, test_one_scan_per_burst, test_snapshots_bank_mail_auctions,
          test_earnings_and_transfer_gate, test_reward_picker, test_secret_guards, test_enchanting_skill_and_context,
          test_static_no_actions_and_secret_order, test_without_price_data,
-         test_orrery_menu_runs_the_slash_paths, test_carry_plan_tag_and_glow, test_carry_edits_overlay]
+         test_orrery_menu_runs_the_slash_paths, test_carry_plan_tag_and_glow, test_carry_edits_overlay, test_polestar_keep]
 
 # Every safety guard, broken one at a time in memory. The suite must fail on each.
 MUTANTS = [
@@ -1100,6 +1170,11 @@ MUTANTS = [
     ("auctions not per house", "Core.lua", "rec.auctions[h] = { at = Now(), rows = rows }", "rec.auctions = { [117] = { at = Now(), rows = rows } }"),
     ("orrery tags row bypasses the slash path", "Core.lua", 'set = function(v) Do("tags", v and "on" or "off") end', "set = function(v) ns.db.tags = v end"),
     ("orrery session row bypasses the slash path", "Core.lua", 'run = function() Do("newsession") end', "run = function() end"),
+    ("polestar answer not required to be true", "Polestar.lua", "return ok and r == true", "return ok and r"),
+    ("polestar version ignored", "Polestar.lua", "or api.version ~= 1 then return nil end", "then return nil end"),
+    ("polestar errors not caught", "Polestar.lua", "local ok, r = pcall(api.IsItemNeeded, id)", "local ok, r = true, api.IsItemNeeded(id)"),
+    ("polestar keep loses to triage order", "Inventory.lua", 'if r.polestar then return { kind = "keep", why = "polestar", value = 0 } end', ""),
+    ("quest log event ignored", "Core.lua", "if ns.Polestar and ns.Polestar.Available() then QueueUpdate() end", ""),
     ("updates not coalesced", "Core.lua", "  if updatePending then return end\n", ""),
     ("forget yourself", "Core.lua", "if key == ns.me then return Say(L[\"that is the character you are playing\"]) end", ""),
     ("no key, no storage", "Core.lua", "  if not name or name == \"\" then return nil end\n", "  if not name then name = \"?\" end\n"),

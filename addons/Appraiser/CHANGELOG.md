@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.0
+- **Items a quest still needs are kept** (SPEC D-013). With the Polestar addon installed, an item that a quest in your log (or one ahead in your running guide) asks for shows `K` and `keep: a quest needs it (Polestar)` in the Bags window, even when it would sell well. It beats the AH, disenchant and vendor tags and `/appraiser triage`. It updates as you take and hand in quests. Without Polestar nothing changes.
+
 ## 0.4.1
 - The `$$$` tag and glow follow edits made in Wuwei's carry list window (Wuwei D-082): added items glow at once, removed ones stop.
 

@@ -75,7 +75,7 @@ BreakEven = function(id, n, r, ctx)
   return best, bestH, bestNow
 end
 
--- The verdict for `r` = { n, b (bound units), quest, consumable, upgrade, empty, noVendor } of item `id`.
+-- The verdict for `r` = { n, b (bound units), quest, polestar, consumable, upgrade, empty, noVendor } of item `id`.
 -- ctx = { deSkill, houses, keep = { [id] = true | false } }. Returns { kind = "ah" | "de" | "vendor" | "keep", why,
 -- house, value, ahUnits, deNote, delta, n }. A stack that is partly soulbound gets the verdict of its unbound units,
 -- and `bound` = the verdict of its bound ones (D-005): bound slots are tagged by that.
@@ -84,6 +84,7 @@ function Inventory.Verdict(id, r, ctx)
   local pin = ctx.keep and ctx.keep[id]
   if pin == true then return { kind = "keep", why = "pinned", value = 0 } end
   if r.quest then return { kind = "keep", why = "quest", value = 0 } end
+  if r.polestar then return { kind = "keep", why = "polestar", value = 0 } end -- D-013: beats AH/DE/vendor and `triage`
   if pin ~= false then
     if r.consumable then return { kind = "keep", why = "consumable", value = 0 } end
     if r.upgrade then return { kind = "keep", why = "upgrade", delta = r.upgrade, empty = r.empty, value = 0 } end
@@ -287,6 +288,7 @@ end
 -- Class facts and the upgrade check for a bag item (impure). A consumable is kept only when you can use it (D-005);
 -- the usability and upgrade checks run only for consumables and gear.
 local function Enrich(id, r)
+  if ns.Polestar and ns.Polestar.Needed(id) then r.polestar = true end -- a quest still asks for it (D-013)
   local equipLoc, classID
   if C_Item and C_Item.GetItemInfoInstant then
     local ok, _, _, _, loc, _, cls = pcall(C_Item.GetItemInfoInstant, id)

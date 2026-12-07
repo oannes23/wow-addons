@@ -46,7 +46,7 @@ function Panel.PriceAge(now)
   return C(GREY, L["prices"] .. " " .. concat(parts, " · "))
 end
 
-local WHY = { pinned = "pinned", quest = "quest item", consumable = "consumable", novalue = "nothing to sell",
+local WHY = { pinned = "pinned", quest = "quest item", polestar = "a quest needs it (Polestar)", consumable = "consumable", novalue = "nothing to sell",
               cheap = "not worth listing" }
 
 -- What to do with a verdict's units, in words.

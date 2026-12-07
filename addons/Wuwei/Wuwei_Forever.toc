@@ -5,7 +5,7 @@
 ## Version: 0.25.0
 ## IconTexture: Interface\Icons\INV_Misc_QuestionMark
 ## SavedVariables: WuweiDB
-## OptionalDeps: Orrery, Augur
+## OptionalDeps: Orrery, Augur, Polestar
 ## AddonCompartmentFunc: Wuwei_OnCompartmentClick
 
 Locales\enUS.lua
@@ -16,6 +16,7 @@ Data\Carry.lua
 Data\Uses.lua
 Data\Snipes.lua
 Plan.lua
+Polestar.lua
 Role.lua
 House.lua
 Camp.lua

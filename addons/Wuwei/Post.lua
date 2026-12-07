@@ -40,6 +40,7 @@ function Post.Compute(s)
   local unit = typed and s.unit or floorMin or nil
   local c = { planItem = it, deposit = s.deposit, qty = s.qty or 1, house = s.house, duration = s.duration,
     priceSource = typed and "typed" or (unit and "plan sellMin" or nil), price = unit, warnings = {} }
+  if ns.Polestar.Needed(s.itemID) then c.warnings[1] = { code = "quest", text = L["a quest still needs this item (Polestar)"] } end -- D-113
   c.rate, c.rateAssumed = Post.Cut(s.house)
   c.basis, c.basisQty = ns.Ledger.CostBasis(s.itemID)
   if unit then

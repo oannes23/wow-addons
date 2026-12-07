@@ -136,6 +136,10 @@ function Panel.PlayRows(house, limit)
       rule = Plan.Rule(it, house), gain = it.gain,
       gainText = it.gain and it.gain > 0 and ("+" .. floor(it.gain) .. "g") or "",
     }
+    if ns.Keys.Mode(play, house) == "sell" and ns.Polestar.Needed(play.id) then -- D-113: a quest needs it: no sell advice
+      local r = rows[#rows]
+      r.signal, r.rule, r.gainText = "INFO", ns.Polestar.Label(), ""
+    end
   end
   return rows
 end

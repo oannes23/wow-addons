@@ -51,11 +51,15 @@ local function Held(id)
   return ok and type(n) == "number" and n or nil
 end
 
+-- D-113: a sell play for an item a quest still needs is never queued.
+local function QuestNeeds(p, house) return Keys.Mode(p, house) == "sell" and ns.Polestar.Needed(p.id) end
+
 -- D-080: sells only while you hold the item; carry buys until your bags hold their qty. Sells first, then buys.
 -- Returns the play to queue (a carry buy is copied with its cap lowered to what's left), or nil.
 local function Gate(p, house)
   if p.item and p.item.signal == "REPOST" then return p, "repost" end -- D-090: the auction, not the bags, gates it
   local mode, held = Keys.Mode(p, house), Held(p.id)
+  if QuestNeeds(p, house) then return nil, mode end
   if held == nil then return p, mode end
   if mode == "sell" then return held > 0 and p or nil, mode end
   local it = p.item
@@ -109,9 +113,11 @@ function Keys.Rebuild()
   if Held(0) == nil then -- no bag API: the plan order as before (sells weren't gated, so don't reorder them)
     q = {}
     for _, p in ipairs(reposts) do q[#q + 1] = p end
-    for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do q[#q + 1] = p end
+    for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do
+      if not QuestNeeds(p, house) then q[#q + 1] = p end
+    end
     for _, p in ipairs(ns.Plan.Plays(house)) do
-      if Keys.PlanPlay(p) and not carried[p.id] then q[#q + 1] = p end
+      if Keys.PlanPlay(p) and not carried[p.id] and not QuestNeeds(p, house) then q[#q + 1] = p end
     end
   end
   S.queue, S.house, S.idx = q, house, 1

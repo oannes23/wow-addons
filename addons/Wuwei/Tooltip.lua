@@ -9,7 +9,9 @@ local Tooltip = {}
 ns.Tooltip = Tooltip
 
 -- Pure: the line for an item ID in the current house, or nil when the item is not in the plan.
-function Tooltip.Line(id)
+local PlanLine
+function Tooltip.Line(id) return ns.Polestar.Line(id, PlanLine(id)) end -- D-113
+function PlanLine(id)
   local carry = id and ns.Carry and ns.Carry.TooltipLine(id) -- the current carry plan wins (D-073)
   if carry then return carry end
   local wanted = id and ns.Wanted and ns.Wanted.TooltipLine(id) -- the owner's wanted list next (D-103)
@@ -44,6 +46,7 @@ function Tooltip.PriceRows(id, data, mode)
     vendorUnit = vendorUnit, now = GetServerTime() }) or {}
   local ranks = ns.Exits and ns.Exits.Ranks() or {}
   local best = ns.Exits and (ns.USES or Prices.Get()) and ns.Exits.BestRow(id, { vendorUnit = vendorUnit, ranks = ranks }) -- D-063
+  if ns.Polestar.Needed(id) then best = ns.Polestar.Row() end -- D-113: a quest needs it: no exit advice
   if best then rows[#rows + 1] = best end
   local uses = ns.Exits and ns.USES and ns.Exits.Lines(id, { mode = mode, house = house, count = count,
     ranks = ranks, known = ns.Exits.Known, profName = ns.Exits.ProfName })

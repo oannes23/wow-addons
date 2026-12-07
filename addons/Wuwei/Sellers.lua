@@ -33,6 +33,9 @@
 -- this house, repeated `rounds` times, each round starting `gap` s after the previous one started. Rows carry src
 -- "study" and skip the dedup between rounds; every study search is logged in WuweiDB.sellers.study.q so the pipeline
 -- can tell "searched and gone" from "not searched". The AH closing pauses a study instead of stopping it.
+-- D-112: per-house lanes. ns.SELLERS.study.lanes[house] = { mode = "lane" | "snipe", gap, rounds } gives a house its own
+-- cadence (rounds up to STUDY_ROUNDS_MAX); a study reads at most STUDY_COMMODITY_ROWS price levels of a commodity book;
+-- a round that outlasts its gap says so and the next starts at once.
 --
 -- Never calls a HasRestrictions API. Writes only WuweiDB.sellers. No name is printed, exported or put in the ledger.
 local _, ns = ...
@@ -64,6 +67,11 @@ Sellers.STUDY_IDLE = 3600 -- s without the AH open before a paused study ends
 Sellers.STUDY_KEEP = 6000 -- study search-log entries kept
 Sellers.STUDY_GAP = 1200  -- s between round starts when the list doesn't say
 Sellers.STUDY_ROUNDS = 3  -- rounds when the list doesn't say
+-- D-112: lanes. The pipeline gives each house its own mode, gap and rounds (117 "lane", 114 "snipe").
+Sellers.STUDY_GAP_MIN = 60       -- s: a lane's gap below this is ignored
+Sellers.STUDY_ROUNDS_MAX = 36    -- was 12 (D-111): a snipe study runs about an hour at a 2 minute gap
+Sellers.STUDY_COMMODITY_ROWS = 20 -- price levels read from a commodity search during a study (results sort by price)
+Sellers.STUDY_MODES = { lane = true, snipe = true }
 
 local function Say(msg) print("|cff00ccffWuwei|r " .. msg) end
 
@@ -440,6 +448,10 @@ function Sellers.CaptureCommodities(itemID, pass)
   if not ctx then return 0 end
   local ok, n = Call(AH.GetNumCommoditySearchResults, id)
   n = ok and Num(n) or 0
+  -- D-112: a study reads only the cheap end of a commodity book (rows sort by price): a snipe or a floor queue lives there.
+  if n > Sellers.STUDY_COMMODITY_ROWS and SW.active and SW.mode == "study" and SW.inflight and SW.inflight.id == id then
+    n = Sellers.STUDY_COMMODITY_ROWS
+  end
   local added = 0
   local acc = NewShape("c", id, pass or 1)
   for i = 1, n do
@@ -489,19 +501,24 @@ function Sellers.List()
   return out, "carry and wanted lists"
 end
 
--- D-111: this house's study list from ns.SELLERS.study, plus its gap (s) and rounds.
+-- D-111: this house's study list from ns.SELLERS.study, plus its gap (s) and rounds. D-112: a `lanes[house]` entry
+-- ({ mode = "lane" | "snipe", gap, rounds }) overrides the block's gap and rounds for that house and names the mode
+-- (the fourth return; "lane" without one). A value outside its range falls back to the block's, then the defaults.
 function Sellers.StudyList(house)
   local out, seenID = {}, {}
   local S = type(ns.SELLERS) == "table" and ns.SELLERS.study
-  if type(S) ~= "table" then return out, Sellers.STUDY_GAP, Sellers.STUDY_ROUNDS end
+  if type(S) ~= "table" then return out, Sellers.STUDY_GAP, Sellers.STUDY_ROUNDS, "lane" end
   local hs = type(S.houses) == "table" and S.houses[house]
   for _, id in ipairs(type(hs) == "table" and hs or {}) do
     if ValidID(id) and not seenID[id] then seenID[id] = true out[#out + 1] = id end
   end
-  local gap, rounds = Num(S.gap), Num(S.rounds)
-  gap = gap and gap >= 60 and floor(gap) or Sellers.STUDY_GAP
-  rounds = rounds and rounds >= 1 and rounds <= 12 and floor(rounds) or Sellers.STUDY_ROUNDS
-  return out, gap, rounds
+  local lane = type(S.lanes) == "table" and type(S.lanes[house]) == "table" and S.lanes[house] or {}
+  local function gapOf(v) v = Num(v) return v and v >= Sellers.STUDY_GAP_MIN and floor(v) or nil end
+  local function roundsOf(v) v = Num(v) return v and v >= 1 and v <= Sellers.STUDY_ROUNDS_MAX and floor(v) or nil end
+  local gap = gapOf(lane.gap) or gapOf(S.gap) or Sellers.STUDY_GAP
+  local rounds = roundsOf(lane.rounds) or roundsOf(S.rounds) or Sellers.STUDY_ROUNDS
+  local mode = type(lane.mode) == "string" and Sellers.STUDY_MODES[lane.mode] and lane.mode or "lane"
+  return out, gap, rounds, mode
 end
 
 local function Sorts()
@@ -578,6 +595,10 @@ end
 local function Finish()
   if SW.mode == "study" and SW.round < SW.rounds then -- D-111: wait for the next round
     SW.waitUntil = SW.roundAt + SW.gap
+    if GetTime() >= SW.waitUntil then -- D-112: the round took longer than its gap (slow answers, your own searches)
+      SW.overruns = (SW.overruns or 0) + 1
+      Say(format(L["Study round %d ran past its %s gap; the next one starts now."], SW.round, ns.Plan.AgeText(SW.gap)))
+    end
     SaveProgress()
     Say(format(L["Study round %d/%d done at house %d: %d items · %d sightings; the next round starts in %s."], SW.round,
       SW.rounds, SW.house, SW.done, SW.rows or 0, ns.Plan.AgeText(math.max(0, SW.waitUntil - GetTime()))))
@@ -804,7 +825,7 @@ function Sellers.StartStudy()
     Say(L["This client lacks the item search API; seller sweep unavailable."])
     return false
   end
-  local list, gap, rounds = Sellers.StudyList(house)
+  local list, gap, rounds, lane = Sellers.StudyList(house)
   if #list == 0 then
     Say(format(L["Study: no study list for house %d yet (the pipeline writes it into Data/Carry.lua)."], house))
     return false
@@ -816,16 +837,22 @@ function Sellers.StartStudy()
   SW.drops, SW.nokey, SW.tries, SW.keyWait = 0, 0, nil, nil
   SW.result, SW.startedAt, SW.lastError, SW.toldPage = nil, now, nil, nil
   SW.round, SW.rounds, SW.gap, SW.roundAt, SW.waitUntil, SW.closedAt = 1, rounds, gap, now, nil, nil
+  SW.lane, SW.overruns = lane, 0
   SW.run = Now()
   studySeen = {}
   local st = StudyStore()
   if st then
-    st.runs[#st.runs + 1] = { ts = SW.run, house = house, rounds = rounds, gap = gap, n = #list }
+    st.runs[#st.runs + 1] = { ts = SW.run, house = house, rounds = rounds, gap = gap, n = #list, mode = lane }
     while #st.runs > 200 do table.remove(st.runs, 1) end
   end
   SaveProgress()
-  Say(format(L["Study started: %d items at house %d, %d rounds %s apart. Keep the auction house open for each round; closing it pauses the study."],
-    #list, house, rounds, ns.Plan.AgeText(gap)))
+  if lane == "snipe" then -- D-112
+    Say(format(L["Snipe study started: %d items at house %d, %d rounds %s apart (about %s). Keep the auction house open; closing it pauses the study."],
+      #list, house, rounds, ns.Plan.AgeText(gap), ns.Plan.AgeText(gap * (rounds - 1))))
+  else
+    Say(format(L["Study started: %d items at house %d, %d rounds %s apart. Keep the auction house open for each round; closing it pauses the study."],
+      #list, house, rounds, ns.Plan.AgeText(gap)))
+  end
   SetTicker(true)
   Sellers.Tick()
   Refresh()
@@ -856,7 +883,7 @@ function Sellers.StatusText()
       return format(L["study round %d/%d done, next in %s"], SW.round, SW.rounds,
         ns.Plan.AgeText(math.max(0, SW.waitUntil - GetTime()))) .. (SW.closedAt and L[" (auction house closed)"] or "")
     end
-    return format(L["study r%d/%d %d/%d"], SW.round, SW.rounds, SW.done, m)
+    return format(SW.lane == "snipe" and L["snipe r%d/%d %d/%d"] or L["study r%d/%d %d/%d"], SW.round, SW.rounds, SW.done, m)
       .. (SW.paused and format(L[" (waiting: %s)"], L[SW.paused]) or "")
   end
   if SW.mode == "study" and SW.result then
@@ -905,9 +932,9 @@ function Sellers.Lines()
   out[#out + 1] = format(L["sellers: sweep list %d items (%s)"], #list, L[src])
   local h = Sellers.House()
   if h then
-    local sl, gap, rounds = Sellers.StudyList(h)
-    out[#out + 1] = format(L["sellers: study list %d items at house %d (%d rounds, %s apart)"], #sl, h, rounds,
-      ns.Plan.AgeText(gap))
+    local sl, gap, rounds, lane = Sellers.StudyList(h)
+    out[#out + 1] = format(lane == "snipe" and L["sellers: study list %d items at house %d (%d rounds, %s apart, snipe)"]
+      or L["sellers: study list %d items at house %d (%d rounds, %s apart)"], #sl, h, rounds, ns.Plan.AgeText(gap))
   end
   local st = s and type(s.study) == "table" and s.study
   local runs = st and type(st.runs) == "table" and st.runs or {}
@@ -1044,7 +1071,7 @@ end
 function Sellers.ResetSession()
   seen, seenN, resume, yieldUntil, lastBrowseAt, rowOf = {}, 0, nil, -huge, -huge, {}
   SW.active, SW.list, SW.i, SW.done, SW.result, SW.inflight, SW.paused = false, {}, 1, 0, nil, nil, nil
-  SW.mode, SW.round, SW.rounds, SW.waitUntil, SW.closedAt, studySeen = nil, nil, nil, nil, nil, {}
+  SW.mode, SW.round, SW.rounds, SW.waitUntil, SW.closedAt, SW.lane, studySeen = nil, nil, nil, nil, nil, nil, {}
   SetTicker(false)
 end
 Sellers.Seed = Seed

@@ -35,3 +35,9 @@ addons/Appraiser/Data/Values.lua
 addons/Appraiser/Data/Values.lua.tmp
 # the carry plan (Appraiser D-012, the same list as Wuwei's)
 addons/Appraiser/Data/Carry.lua
+
+# Augur Origin fallback: PRIVATE, Mac-only data derived from Polestar's Codex, part of which is QuestieDB's (maintainers ask
+# it be treated as all rights reserved; we have no agreement). Written only by `wowf-analysis export-codex`
+# (analysis D-026 amended 2026-12-07, D-031). Never track it, never ship it; tools/luatest/private_data_test.py checks.
+addons/Augur/Data/Origin.lua
+addons/Augur/Data/Origin.lua.tmp

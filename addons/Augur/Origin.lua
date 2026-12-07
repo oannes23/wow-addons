@@ -2,6 +2,10 @@
 -- Polestar is another addon's Lua, not a Blizzard API (reference/polestar.md): `Lookup.Sources` is not in its docs/API.md
 -- (only its source header), so everything is feature-detected, pcalled and type-checked. Absent, another API version, an
 -- error or an empty answer all mean "no origin block", never an error line. Nothing here is saved or copied.
+-- Fallback (D-008, amended): without live Polestar, or when its call errors, `ns.ORIGIN` (Data/Origin.lua) answers if the
+-- file exists. That file is a private, gitignored, Mac-only snapshot written by the owner's pipeline (analysis D-026 and
+-- D-031); it is never in the repo or a release, so on any other install `ns.ORIGIN` is nil and nothing changes. Its block
+-- header says "(snapshot)": the data may be stale.
 local _, ns = ...
 local L = ns.L
 
@@ -21,6 +25,10 @@ local LABEL = {
   quest = L["Quest reward"], gift = L["Given by"], craft = L["Crafted"], rep = L["Reputation"], pvp = L["PvP"],
 }
 
+local SNAPSHOT = " |cff808080" .. L["(snapshot)"] .. "|r"
+local TYPE = { w = "world", d = "drop", v = "vendor", o = "object", c = "craft", q = "quest", g = "gift", r = "rep",
+  p = "pvp", n = "container" }
+
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
 
 -- Polestar's Lookup.Sources when it is installed at an API version this code was written for, else nil.
@@ -34,6 +42,35 @@ end
 
 function O.Available() return Sources() ~= nil end
 
+-- The snapshot's rows for an item, shaped like Polestar's, or nil. One string per item (Data/Origin.lua):
+-- rows joined by "\n", row = `t|label|where|chance`; `where` is a base-36 index into ns.ORIGIN_PLACES; `x` = retired;
+-- `+t|N` = N rows of type t left out of the file (they only count towards "+N more"; `skip` rows draw nothing).
+local function SnapshotList(id)
+  local data = rawget(ns, "ORIGIN")
+  local s = type(data) == "table" and data[id]
+  if type(s) ~= "string" then return nil end
+  local places = type(ns.ORIGIN_PLACES) == "table" and ns.ORIGIN_PLACES or {}
+  local list = {}
+  for row in s:gmatch("[^\n]+") do
+    local f = {}
+    for p in (row .. "|"):gmatch("([^|]*)|") do f[#f + 1] = p end
+    local code = f[1]
+    if code == "x" then
+      list[#list + 1] = { type = "drop", available = false, why = "retired" }
+    elseif code:sub(1, 1) == "+" then
+      for _ = 1, tonumber(f[2]) or 0 do list[#list + 1] = { type = TYPE[code:sub(2)] or "drop", skip = true } end
+    elseif TYPE[code] then
+      local r = { type = TYPE[code], label = f[2] ~= "" and f[2] or nil, available = true,
+        chance = tonumber(f[4]), zone = places[tonumber(f[3] or "", 36) or 0] }
+      if code == "w" then r.detail = f[2] ~= "" and (L["World drop"] .. SEP .. L["Level"] .. " " .. f[2]) or L["World drop"] end
+      list[#list + 1] = r
+    end
+  end
+  return #list > 0 and list or nil
+end
+
+function O.HasSnapshot() return type(rawget(ns, "ORIGIN")) == "table" end
+
 -- One plain row from Polestar's, or nil. Only strings and numbers are taken; anything else is dropped.
 local function Plain(r)
   if type(r) ~= "table" then return nil end
@@ -41,7 +78,7 @@ local function Plain(r)
   if type(t) ~= "string" then return nil end
   local function str(v) return type(v) == "string" and v ~= "" and not Secret(v) and v or nil end
   local chance = type(r.chance) == "number" and r.chance > 0 and r.chance or nil
-  return { type = t, label = str(r.label), detail = str(r.detail), zone = str(r.zone), chance = chance,
+  return { type = t, label = str(r.label), detail = str(r.detail), zone = str(r.zone), chance = chance, skip = r.skip,
     blocked = r.available == false, why = r.why, whyText = str(r.whyText) }
 end
 
@@ -57,6 +94,7 @@ local function Percent(c)
 end
 
 local function RowText(r)
+  if r.skip then return nil end -- a snapshot row left out of the file: counted for "+N more", never drawn
   if r.type == "world" then return r.detail or L["World drop"] end
   local head = LABEL[r.type]
   local text = r.label or r.detail or head
@@ -70,8 +108,9 @@ local function RowText(r)
 end
 
 -- Pure: rows for a list of Polestar source rows. Header, then per type (display order) up to CAP rows, best drop chance
--- first, then "+N more". A retired item (every row retired) is one line: "No longer obtainable".
-function O.Format(list)
+-- first, then "+N more". A retired item (every row retired) is one line: "No longer obtainable". `snapshot` marks the
+-- header as stored data.
+function O.Format(list, snapshot)
   local groups, order, retired, total = {}, {}, 0, 0
   for _, raw in ipairs(list) do
     local r = Plain(raw)
@@ -84,7 +123,7 @@ function O.Format(list)
     end
   end
   if total == 0 then return nil end
-  local out = { { L["Source"], depth = 1, color = GOLD } }
+  local out = { { L["Source"] .. (snapshot and SNAPSHOT or ""), depth = 1, color = GOLD } }
   if retired == total then
     out[2] = { L["No longer obtainable"], depth = 1, color = GREY }
     return out
@@ -122,11 +161,21 @@ end
 function O.Rows(ctx)
   local id = type(ctx) == "table" and ctx.id
   if type(id) ~= "number" or Secret(id) then return nil end
+  if InCombatLockdown() then return nil end
+  local list, stored
   local sources = Sources()
-  if not sources or InCombatLockdown() then return nil end
-  local ok, list = pcall(sources, "item", id, true)
-  if not ok or type(list) ~= "table" or #list == 0 then return nil end
-  local rows = O.Format(list)
+  if sources then
+    local ok, got = pcall(sources, "item", id, true)
+    if ok then
+      if type(got) ~= "table" or #got == 0 then return nil end -- live Polestar knows nothing: that is the answer
+      list = got
+    end
+  end
+  if not list then -- no live Polestar (or its call failed): the stored snapshot, when this install has one
+    list, stored = SnapshotList(id), true
+    if not list then return nil end
+  end
+  local rows = O.Format(list, stored)
   if not rows then return nil end
   if (ctx.depth or 0) < 1 then return { rows[1] } end -- only so Augur knows there is more behind Shift
   return rows

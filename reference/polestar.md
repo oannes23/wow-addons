@@ -15,6 +15,9 @@ Source read: `fitzforge/polestar`, branch `next`, commit 33225d7, addon version 
 - THIRD_PARTY.md shows Polestar itself bundles others' data (pfQuest MIT, Questie data with maintainers' agreement, Blizzard data tables as facts, fonts under OFL). That is their obligation, not ours: another reason not to vendor any of it.
 - Its own precedent for optional integration: `## OptionalDeps: ForeverLevelingBiS`, calls guarded by version checks.
 
+## Private snapshot (owner, 2026-12-07) [INFER]
+- Augur has an optional fallback, `Data/Origin.lua`, built on the owner's Mac from the installed Codex (analysis D-031). It is gitignored and never ships: part of the Codex is QuestieDB's, which the maintainers ask be treated as all rights reserved. Keep it out of every tracked file and release (`tools/luatest/private_data_test.py`).
+
 ## Loading [SRC]
 - Polestar's global is the addon namespace table itself: `Polestar = ns` (`Core/Init.lua:11`). Its documented API lives under `Polestar.API`, `Polestar.Lookup`, `Polestar.Compat`, `Polestar.Nav.API`, `Polestar.On/Off`. Everything else on the table is internal.
 - docs/API.md: load after Polestar with `## Dependencies: Polestar`, or `## OptionalDeps: Polestar` when the addon also works without it. **We use `## OptionalDeps: Polestar`** (Appraiser, Wuwei; Athanor as its own spec decides). OptionalDeps only orders load; check the table at call time (it can be absent, or load-on-demand parts missing).

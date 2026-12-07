@@ -83,7 +83,9 @@ SlashCmdList = {}
 """
 
 
-def runtime(sv=None):
+def runtime(sv=None, origin_data=None):
+    """origin_data: Lua source standing in for Data/Origin.lua. The real file is private and Mac-only (it may exist
+    here, may not elsewhere), so a test never loads it: no Data/ file loads unless given."""
     rt = lua51.LuaRuntime(unpack_returned_tuples=True)
     rt.execute(MOCK)
     if sv:
@@ -93,6 +95,10 @@ def runtime(sv=None):
     ns = rt.table()
     toc = (ROOT / "Augur_Forever.toc").read_text().replace("\\", "/")
     for f in [l.strip() for l in toc.splitlines() if l.strip() and not l.startswith("#")]:
+        if f.startswith("Data/"):
+            if origin_data is not None and f == "Data/Origin.lua":
+                rt.execute("return loadstring(...)", origin_data, "@" + f)("Augur", ns)
+            continue
         rt.execute("return loadstring(...)", (ROOT / f).read_text(), "@" + f)("Augur", ns)
     g = rt.globals()
     g.boot()
@@ -229,6 +235,65 @@ def test_origin_retired_and_absent_and_broken():
     assert "Source" not in origin(rt2, g2) and g2.SRC.asked == 0
     rt2.execute("combat = false SECRETS[4306] = true")
     assert "Source" not in origin(rt2, g2) and g2.SRC.asked == 0                      # a secret id never reaches Polestar
+
+
+SNAPSHOT_DATA = r"""
+local _, ns = ...
+ns.ORIGIN_META = { polestar = "0.4.4.2", taken = "2026-12-07T00:00:00Z" }
+ns.ORIGIN_PLACES = { "Westfall", "The Stockade", "Elwynn Forest" }
+ns.ORIGIN = {
+  [4306] = "w|1-45||\nd|Gnoll|1|40\nd|Dungeon Boss|2|3\nd|Quiet Mob||\nv|Vendor Vic|3|\nc|Tailoring 150||\n+d|3",
+  [7100] = "x||",
+  [7101] = "d|Mob1|1|9\nd|Mob2|1|8\nd|Mob3|1|7\nd|Mob4|1|6\nd|Mob5|1|5\n+d|4",
+}
+"""
+
+
+def test_origin_snapshot_fallback_when_polestar_is_absent():
+    rt, g, ns, _ = runtime(origin_data=SNAPSHOT_DATA)
+    assert ns.Origin.Available() is False and ns.Origin.HasSnapshot() is True
+    lines = origin(rt, g)
+    i = [k for k, t in enumerate(lines) if t.startswith("Source")][0]
+    assert lines[i] == "Source |cff808080(snapshot)|r", lines                           # marked: it may be stale
+    assert lines[i + 1:] == [
+        "World drop \u00b7 Level 1-45",
+        "Drop: Gnoll (40%) \u00b7 Westfall",
+        "Drop: Dungeon Boss (3%) \u00b7 The Stockade",
+        "Drop: Quiet Mob",
+        "+3 more",                                                                   # rows the file left out still count
+        "Vendor: Vendor Vic \u00b7 Elwynn Forest",
+        "Crafted: Tailoring 150"], lines
+    assert origin(rt, g, shift=False) == ["Item level 13", "You have 23 (bank 40)", "Shift: more"]   # hint is true
+    rt.execute("C_Item.GetItemInfo = function() end")                               # an item the snapshot lacks
+    assert "Source" not in " ".join(origin(rt, g, id=9999))
+    assert origin(rt, g, id=7100)[-2:] == ["Source |cff808080(snapshot)|r", "No longer obtainable"]
+    lines = origin(rt, g, id=7101)
+    assert lines[-2:] == ["Drop: Mob5 (5%) \u00b7 Westfall", "+4 more"], lines          # cap 5, then the left-out count
+    rt.execute("combat = true")
+    assert "Source" not in " ".join(origin(rt, g))                                  # in combat: nothing, as for live
+
+
+def test_origin_live_polestar_wins_over_the_snapshot():
+    rt, g, ns, _ = runtime(origin_data=SNAPSHOT_DATA)
+    rt.execute(POLESTAR_MOCK)
+    rt.execute('SRC.list = { { type = "vendor", label = "Live Vendor", zone = "Elwynn Forest", available = true } }')
+    lines = origin(rt, g)
+    assert lines[-2:] == ["Source", "Vendor: Live Vendor \u00b7 Elwynn Forest"], lines     # no "(snapshot)", no stored rows
+    rt.execute("SRC.list = {}")
+    assert "Source" not in " ".join(origin(rt, g)), "live Polestar answering empty is the answer"
+    rt.execute("SRC.err = true")                                                    # its call fails: the snapshot covers
+    assert origin(rt, g)[-8] == "Source |cff808080(snapshot)|r"
+    rt.execute("SRC.err = nil Polestar.API.version = 2")                            # other API version: ignored, snapshot
+    assert "Source |cff808080(snapshot)|r" in origin(rt, g)
+
+
+def test_origin_missing_data_file_is_fine():
+    rt, g, ns, _ = runtime()                                                        # no Data/Origin.lua loaded
+    assert ns.Origin.HasSnapshot() is False
+    assert "Source" not in " ".join(origin(rt, g)) and len(g.printed) == 0
+    rt2, g2, ns2, _ = runtime(origin_data='local _, ns = ... ns.ORIGIN = { [4306] = 12 }')   # malformed entry: ignored
+    assert "Source" not in " ".join(origin(rt2, g2))
+    assert 'Data\\Origin.lua' in (ROOT / "Augur_Forever.toc").read_text()              # in the TOC, optional by nature
 
 
 def test_replace_malformed_and_broken_providers():

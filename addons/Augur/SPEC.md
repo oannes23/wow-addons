@@ -40,7 +40,7 @@ deep. Every addon hooking the tooltip on its own makes it long and inconsistent 
 | NPC ID | parsed from `data.guid` | as the guid | n/a | skipped when secret |
 | Owned count | `C_Item.GetItemCount(id, includeBank)` | AllowedWhenUntainted (id is never secret by then) | n/a | n/a |
 | Item level, stack, required level | `C_Item.GetItemInfo(id)` (may be nil before the item is cached) | AllowedWhenUntainted | n/a | rows skipped until cached |
-| Item origin (D-007) | optional `Polestar.Lookup.Sources("item", id, true)` (third-party addon Lua, `reference/polestar.md`), gate `Polestar.API.version == 1` | not a Blizzard API: no secrecy flags; the argument is the plain item id (secret ids are nil by Augur) | n/a | feature-detected, `pcall`, only plain strings/numbers taken; absent, other version, error, empty or in combat = no block, no chat line |
+| Item origin (D-007) | optional `Polestar.Lookup.Sources("item", id, true)` (third-party addon Lua, `reference/polestar.md`), gate `Polestar.API.version == 1` | not a Blizzard API: no secrecy flags; the argument is the plain item id (secret ids are nil by Augur) | n/a | feature-detected, `pcall`, only plain strings/numbers taken; absent, other version, error, empty or in combat = no block, no chat line; absent, other version or error also tries the private `ns.ORIGIN` snapshot if present (D-009) |
 | Icon ID | `C_Item.GetItemInfoInstant(id)` | AllowedWhenUntainted | n/a | n/a |
 
 Nothing here branches on combat, unit or aura data except `issecretvalue`, which is what it is for.
@@ -120,7 +120,7 @@ Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already 
   the provider returns only the header as a hidden depth-1 row, so Augur's `Shift: more` hint is true; no Polestar =
   no row. Row fields used (verified in Polestar source, `Lookup/Sources.lua` builders): `type`, `label` (NPC, quest
   title, object name, `Tailoring 150` for crafts), `zone`, `detail` (Polestar's own localised text), `chance`
-  (percent, 0-100, optional), `available`, `why`, `whyText`. Nothing from Polestar is stored.
+  (percent, 0-100, optional), `available`, `why`, `whyText`. Nothing from Polestar is stored in the repo (the private Mac-only snapshot fallback is D-008/D-009).
   - **Coupling risk:** `Lookup.Sources` is documented only in the source header, not in `docs/API.md`. A Polestar
     release can rename it or change the row shape; the adapter then shows nothing (guarded), but wrongly shaped
     rows would show wrong text. Re-verify after each Polestar release (reference/polestar.md).
@@ -128,5 +128,26 @@ Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already 
     Augur does not change Polestar's settings; the owner can turn that line off in Polestar's settings, since Shift now
     shows the fuller block.
   - Player state written: none.
-- D-008 (2026-12-07): **No Polestar data in this repo.** The origin block reads Polestar's answer at run time only. No
-  drop table, vendor list or quest data is copied or exported from any source into Augur.
+- D-008 (2026-12-07; restated 2026-12-07, owner via analysis D-026: "yes, snapshot Polestar and relax D-026"): **No Polestar or
+  QuestieDB data in the public repo.** The origin block reads Polestar's answer at run time. Nothing from Polestar or its
+  Codex is copied into anything tracked or shipped: no drop table, vendor list or quest data in the repo, a release zip,
+  bob's output or the flow export. One private exception, allowed by analysis D-026 as amended: a **Mac-only, gitignored
+  snapshot**, `Data/Origin.lua`, which the owner's pipeline (`wowf-analysis export-codex`, analysis D-031) writes from a
+  private copy of the installed Polestar Codex. Part of that Codex is QuestieDB's (maintainers ask that it be treated as
+  all rights reserved; Polestar has their agreement, we do not), hence personal use only. `.gitignore` holds the path,
+  `scripts/release-addon.sh` packs `git archive` (tracked files only), and `tools/luatest/private_data_test.py` fails if
+  the file or its data is ever tracked.
+- D-009 (2026-12-07, same request): **Snapshot fallback for the origin block.** `Origin.lua` asks live Polestar first
+  (unchanged: version gate, `pcall`, combat, secret id). Only when Polestar is absent, another API version, or its call
+  errors does it read `ns.ORIGIN[itemId]` from the optional `Data/Origin.lua` (TOC entry; a missing file is fine, the table
+  is nil and nothing shows). An empty live answer is still the answer: no fallback. Fallback rows go through the same
+  `Format` (cap 5 per type, best chance first, `+N more`) and the header reads `Source (snapshot)` with the suffix dim, so
+  the owner knows it may be stale (Codex build date is in `ns.ORIGIN_META`). Row string per item: rows joined by newline,
+  `t|label|where|chance`; `where` indexes `ns.ORIGIN_PLACES` (base 36); `x` = retired; `+t|N` = N rows of type t the file
+  omitted (counted in `+N more`, never drawn); decoded lazily for the hovered item only. Types: world, drop, vendor, object,
+  craft, quest, gift, rep, pvp, container; `where` for a drop is the instance name or the mob's first spawn zone (Polestar
+  picks the nearest spawn, so the zone can differ). Size 1.83 MB at Polestar 0.4.4.2 (19,393 items).
+  - Player state written: none. Secret values: none (an item id only, plain strings from the file).
+  - **What breaks:** the snapshot is a point in time, so it goes stale after a Polestar update (re-run `codex-snapshot`
+    then `export-codex`); another install of Augur has no file and no fallback; the Lua file is parsed at login (~1.8 MB, a
+    one-off cost of the same order as Wuwei's price table).

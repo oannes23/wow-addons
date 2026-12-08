@@ -63,11 +63,11 @@ Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already 
 - Default: the tooltip sits beside the cursor (Blizzard's `ANCHOR_CURSOR_RIGHT`). At a glance each provider shows at most 2 rows (Wuwei: the
   plan line and the short price). Below, a dim hint appears only when something is hidden: `Shift: more`.
 - Shift shows the full blocks; Alt shows IDs too.
-- `/augur` prints status. `/augur anchor all|world|off`, `/augur hint on|off`, `/augur live on|off`.
+- `/augur` prints status. `/augur anchor all|world|off`, `/augur hint on|off`, `/augur live on|off`, `/augur debug on|off` (one stamped chat line per Shift/Alt event: key, tooltip, owner, refresh path; default off).
 - Orrery (ADR 0003): Follow cursor (everywhere / world units only / off), Hint line, Live Shift/Alt while hovering.
 
 ## Data model (SavedVariables)
-`AugurDB = { version = 1, anchor = "all"|"world"|"off", hint = true, live = true }`.
+`AugurDB = { version = 1, anchor = "all"|"world"|"off", hint = true, live = true, debug = false }`.
 
 ## Open questions / in-game verification
 - [ ] 1. Hover a mob in the world, then an action button and a bag item: the tooltip sits at the cursor in each case
@@ -85,6 +85,11 @@ Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already 
   `Source` block with World drop / Drop lines (chance in %) / Vendor / Quest reward lines, capped at 5 per type with
   `+N more`. First Shift hover may hitch once (Polestar loads its Codex). Polestar's own `From ...` lines also show;
   turn them off in Polestar's settings if the duplicate bothers. Disable Polestar and `/reload`: no `Source` block and no Lua errors.
+- [ ] 8. (D-005 amendment, D-007 rollup) `/augur debug on`, hover a bag item and press Shift (not held beforehand): the
+  tooltip gains the Shift rows at once and chat prints `modifier LSHIFT 1: GameTooltip, owner <name>, owner.UpdateTooltip`.
+  Repeat on an action button, a mouseover mob, an auction row and a clicked item link in chat; paste any line whose path is
+  `none` or `... (error)` and say what stayed unchanged. Then hover Recipe: Savory Deviate Delight with Shift: one
+  `Drop: 0.3% · The Barrens mobs (N)` row, unusual chances (e.g. 1.4%) on their own rows above it.
 - [ ] 6. Probe for v0.2: `/dump QuestieLoader and QuestieLoader.ImportModule ~= nil` (bridge feasibility).
 
 ## Decisions
@@ -151,3 +156,40 @@ Item level line (D-006): when `data.lines[i].leftText` (secret-guarded) already 
   - **What breaks:** the snapshot is a point in time, so it goes stale after a Polestar update (re-run `codex-snapshot`
     then `export-codex`); another install of Augur has no file and no fallback; the Lua file is parsed at login (~1.8 MB, a
     one-off cost of the same order as Wuwei's price table).
+- D-005 amendment (2026-12-07, owner: Shift pressed while already hovering does not show the detail): **Refresh follows
+  Blizzard's own priority, and logs what it did.** Findings [SRC]: `GameTooltip_OnUpdate`
+  (`Blizzard_GameTooltip/Mainline/GameTooltip.lua:451`) runs every 0.2 s and calls `owner:UpdateTooltip()`, else
+  `self:UpdateTooltip()`, else `RefreshData()` only if `shouldRefreshData` was set. Bag buttons
+  (`ContainerFrame.lua:1655`, `OnUpdate` = `SetOwner` + `SetBagItem`), bank, merchant, and auction rows
+  (`AuctionHouseUtil.LineOnEnterCallback`) set `UpdateTooltip`, so Blizzard rebuilds those anyway within 0.2 s and every
+  rebuild runs our post-calls with the current modifier. Action buttons, mouseover units and links have no
+  `UpdateTooltip` and no pending refresh: for them only a rebuild we trigger can show Shift. `RefreshData` ->
+  `RebuildFromTooltipInfo` (`TooltipDataHandler.lua:358`) is a no-op without a primary info (`GetPrimaryTooltipInfo` nil,
+  e.g. a tooltip filled by `AddLine`/`SetText`; `OnTooltipCleared` calls `ClearHandlerInfo`), returns early when the
+  info's `rebuildPreCall` says so, re-reads the getter, and goes through `ProcessInfo` (`securecallfunction`), which runs
+  the lines, `ProcessTooltipPostCalls` (our provider, which re-reads `IsShiftKeyDown` every time; no cache anywhere keys on
+  depth: Wuwei's `UsedIn` cache holds the recipe groups only) and ends in `Show()`. The old code called only `RefreshData`,
+  and only when a primary info existed, so an owner whose tooltip is rebuilt by `UpdateTooltip` (not by data) got nothing from
+  us and waited for Blizzard's tick; and a rebuild did not re-measure after our lines. **Fix:** `ns.Refresh(tt)` picks
+  `owner.UpdateTooltip`, else `tooltip.UpdateTooltip`, else `RefreshData`, each `pcall`ed, then `Show()` again so the
+  tooltip is re-measured. ItemRefTooltip is handled the same way. Still skipped in combat and with `live` off.
+  **What the source cannot settle [INFER / TODO-INGAME 8]:** which owner actually failed for the owner. Candidates: an
+  owner with no `UpdateTooltip` and a tooltip with no primary info, or taint from calling `RefreshData` in insecure
+  code (it writes `infoList` on a secure tooltip). `/augur debug on` prints one stamped line per modifier event (key, down,
+  tooltip, owner name or `none`, path taken or why skipped) so the failing case can be named.
+- D-007 amendment (2026-12-07, owner: "roll those up to be like 0.3% Barrens Mobs, only unusual exceptions broken out"):
+  **Drop rows roll up per place.** In `Origin.Format`, which both live Polestar rows and the snapshot go through: drop rows
+  that are available and carry a chance and a place (`zone`, else the instance after ` · ` in `detail`) are grouped by
+  place. The band is the place's **median chance / 2 to median x 2**; the in-band mobs collapse into one row when there are
+  **at least 3**: `Drop: 0.3% · The Barrens mobs (14)`, or the range at display precision when the one-decimal chances differ
+  (`Drop: 0.2–0.4% · Z mobs (3)`). Outside the band (far above or below), unavailable rows, rows without chance or place,
+  and places with fewer than 3 in the band stay individual rows. Median, not mean or max, so one 5% mob does not move the
+  band; x2 because drop chances in a zone cluster tightly when they are one shared table and spread by an order of magnitude
+  when they are not [INFER, not measured]. Order within drops: individual rows by chance descending, then rollups by
+  chance descending. The cap of 5 and `+N more` apply after the rollup; a rollup is one row (so 5+ exceptions can push the
+  rollup under `+N more`, accepted). Polestar's rows and the snapshot carry **no rare, elite or boss flag** (`Sources.lua`
+  `builders.drop` keeps `npc.rare/elite` only inside its effort estimate; `codex_export.py` writes label, place, chance), so
+  chance outliers are the only exception we can tell apart. **Snapshot limit:** the exporter keeps the best 5 drops per item
+  and writes `+d|N` for the rest without their zone, so the snapshot can only roll up those 5 and the omitted N stay a
+  separate `+N more` (never added to a rollup count). A fuller snapshot needs the exporter to keep more rows or to roll up
+  itself (analysis repo, not changed here).

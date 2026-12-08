@@ -31,6 +31,8 @@ local function tooltip(name)
   function t:ClearAllPoints() self.cleared = true end
   function t:SetPoint() end
   function t:IsShown() return self.shown end
+  function t:GetOwner() return self.owner end
+  function t:Show() self.shown = true self.showed = (self.showed or 0) + 1 end
   function t:GetPrimaryTooltipInfo() return self.info or nil end
   function t:RefreshData() self.refreshed = self.refreshed + 1 end
   return t
@@ -237,6 +239,72 @@ def test_origin_retired_and_absent_and_broken():
     assert "Source" not in origin(rt2, g2) and g2.SRC.asked == 0                      # a secret id never reaches Polestar
 
 
+ROLL_POLESTAR = """SRC.list = {}
+for i = 1, 14 do SRC.list[#SRC.list + 1] = { type = "drop", label = "Barrens Mob" .. i, zone = "The Barrens", chance = 0.3, available = true } end
+SRC.list[#SRC.list + 1] = { type = "drop", label = "Barrens Chief", zone = "The Barrens", chance = 5, available = true }
+SRC.list[#SRC.list + 1] = { type = "drop", label = "Swamp Mob", zone = "Duskwood", chance = 1.2, available = true } """
+
+
+def test_drop_rollup_zone_with_outlier():
+    rt, g, ns, _ = runtime()
+    rt.execute(POLESTAR_MOCK)
+    rt.execute(ROLL_POLESTAR)
+    lines = origin(rt, g)
+    i = lines.index("Source")
+    assert lines[i + 1:] == ["Drop: Barrens Chief (5%) \u00b7 The Barrens",             # exceptions first
+                             "Drop: Swamp Mob (1.2%) \u00b7 Duskwood",                    # fewer than 3 in Duskwood: own row
+                             "Drop: 0.3% \u00b7 The Barrens mobs (14)"], lines            # then the rollup
+
+
+def test_drop_rollup_range_and_threshold():
+    rt, g, ns, _ = runtime()
+    rt.execute(POLESTAR_MOCK)
+    rt.execute("""SRC.list = {
+      { type = "drop", label = "A", zone = "Z", chance = 0.2, available = true },
+      { type = "drop", label = "B", zone = "Z", chance = 0.3, available = true },
+      { type = "drop", label = "C", zone = "Z", chance = 0.4, available = true },
+      { type = "drop", label = "D", zone = "Z", chance = 0.05, available = true } }""")        # far below the band: own row
+    lines = origin(rt, g)
+    assert lines[lines.index("Source") + 1:] == ["Drop: D (0.1%) \u00b7 Z", "Drop: 0.2\u20130.4% \u00b7 Z mobs (3)"] \
+        or lines[lines.index("Source") + 1:] == ["Drop: D (0%) \u00b7 Z", "Drop: 0.2\u20130.4% \u00b7 Z mobs (3)"], lines
+    rt.execute("SRC.list = { SRC.list[1], SRC.list[2] }")
+    lines = origin(rt, g)
+    assert lines[-2:] == ["Drop: B (0.3%) \u00b7 Z", "Drop: A (0.2%) \u00b7 Z"] or lines[-2:] == ["Drop: B (0.3%) \u00b7 Z", "Drop: A (0.2%) \u00b7 Z"], lines
+    assert not any("mobs" in l for l in lines), lines                                      # two mobs: no rollup
+    rt.execute("""SRC.list = {
+      { type = "drop", label = "A", zone = "Z", chance = 0.3 },
+      { type = "drop", label = "B", zone = "Z", chance = 0.3 },
+      { type = "drop", label = "C", zone = "Z" },                                          -- no chance: never rolled
+      { type = "drop", label = "D", chance = 0.3 },                                        -- no zone: never rolled
+      { type = "drop", label = "E", zone = "Z", chance = 0.3, available = false, why = "level", whyText = "Level 40" } }""")
+    assert not any("mobs" in l for l in origin(rt, g))
+
+
+def test_drop_rollup_instance_cap_and_snapshot():
+    rt, g, ns, _ = runtime()
+    rt.execute(POLESTAR_MOCK)
+    rt.execute("""SRC.list = {}
+      for i = 1, 6 do SRC.list[#SRC.list + 1] = { type = "drop", label = "Deadmine" .. i, detail = "Drop \\194\\183 The Deadmines", chance = 2, available = true } end
+      for i = 1, 3 do SRC.list[#SRC.list + 1] = { type = "drop", label = "Solo" .. i, zone = "Place" .. i, chance = 10 - i, available = true } end""")
+    lines = origin(rt, g)
+    assert lines[-4:] == ["Drop: Solo1 (9%) \u00b7 Place1", "Drop: Solo2 (8%) \u00b7 Place2", "Drop: Solo3 (7%) \u00b7 Place3",
+                          "Drop: 2% \u00b7 The Deadmines mobs (6)"], lines              # the instance rolls up the same way
+    rt.execute("""for i = 4, 8 do SRC.list[#SRC.list + 1] = { type = "drop", label = "Solo" .. i, zone = "Place" .. i, chance = 10 - i, available = true } end""")
+    lines = origin(rt, g)                                                                  # 8 exceptions + 1 rollup = 9 entries
+    assert len([l for l in lines if l.startswith("Drop")]) == 5 and lines[-1] == "+4 more", lines
+    # snapshot: omitted rows (+d|N) carry no zone, so they never join a rollup; they stay a separate "+N more"
+    data = """local _, ns = ...
+ns.ORIGIN_PLACES = { "The Barrens" }
+ns.ORIGIN = { [4306] = "d|M1|1|0.3\\nd|M2|1|0.3\\nd|M3|1|0.3\\nd|M4|1|0.3\\nd|M5|1|0.3\\n+d|9",
+              [4307] = "d|M1|1|0.3\\nd|M2|1|0.3\\n+d|9" } """
+    rt2, g2, ns2, _ = runtime(origin_data=data)
+    lines = origin(rt2, g2)
+    assert lines[-2:] == ["Drop: 0.3% \u00b7 The Barrens mobs (5)", "+9 more"], lines
+    rt2.execute("C_Item.GetItemInfo = function() end")
+    lines = origin(rt2, g2, id=4307)
+    assert lines[-3:] == ["Drop: M1 (0.3%) \u00b7 The Barrens", "Drop: M2 (0.3%) \u00b7 The Barrens", "+9 more"], lines
+
+
 SNAPSHOT_DATA = r"""
 local _, ns = ...
 ns.ORIGIN_META = { polestar = "0.4.4.2", taken = "2026-12-07T00:00:00Z" }
@@ -268,7 +336,7 @@ def test_origin_snapshot_fallback_when_polestar_is_absent():
     assert "Source" not in " ".join(origin(rt, g, id=9999))
     assert origin(rt, g, id=7100)[-2:] == ["Source |cff808080(snapshot)|r", "No longer obtainable"]
     lines = origin(rt, g, id=7101)
-    assert lines[-2:] == ["Drop: Mob5 (5%) \u00b7 Westfall", "+4 more"], lines          # cap 5, then the left-out count
+    assert lines[-2:] == ["Drop: 5\u20139% \u00b7 Westfall mobs (5)", "+4 more"], lines  # five similar mobs roll up; left-out count stays
     rt.execute("combat = true")
     assert "Source" not in " ".join(origin(rt, g))                                  # in combat: nothing, as for live
 
@@ -402,6 +470,71 @@ def test_live_rebuild_on_modifier_out_of_combat():
     g.SlashCmdList.AUGUR("live off")
     g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
     assert tt.refreshed == 2
+
+
+def test_refresh_path_priority_and_debug():
+    rt, g, ns, _ = runtime()
+    tt = g.GameTooltip
+    tt.shown = True
+    rt.execute("owner = { GetName = function() return 'BagBtn' end, calls = 0 } function owner:UpdateTooltip() self.calls = self.calls + 1 end")
+    tt.owner = g.owner
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    assert g.owner.calls == 1 and tt.refreshed == 0 and tt.showed == 1                # owner's own rebuild wins, re-shown
+    assert ns.Refresh(tt) == "owner.UpdateTooltip"
+    rt.execute("owner.UpdateTooltip = nil GameTooltip.UpdateTooltip = function() tipcalls = (tipcalls or 0) + 1 end")
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    assert g.tipcalls == 1 and tt.refreshed == 0                                       # then the tooltip's own
+    rt.execute("GameTooltip.UpdateTooltip = nil")
+    g.fire("MODIFIER_STATE_CHANGED", "LALT", 1)
+    assert tt.refreshed == 1                                                           # then RefreshData
+    tt.owner = None
+    assert ns.Refresh(tt) == "RefreshData"
+    tt.info = False
+    assert ns.Refresh(tt).startswith("none")                                           # nothing to rebuild from
+    tt.info = True
+    rt.execute("owner.UpdateTooltip = function() error('boom') end GameTooltip.owner = owner")
+    assert ns.Refresh(tt) == "owner.UpdateTooltip (error)"                             # a broken owner never throws
+    rt.execute("owner.UpdateTooltip = nil GameTooltip.owner = nil")
+    # ItemRefTooltip is refreshed too
+    ir = g.ItemRefTooltip
+    ir.shown = True
+    n = ir.refreshed
+    g.fire("MODIFIER_STATE_CHANGED", "RSHIFT", 1)
+    assert ir.refreshed == n + 1
+    # combat and live off skip all paths
+    rt.execute("owner.calls = 0 GameTooltip.owner = owner owner.UpdateTooltip = function(s) s.calls = s.calls + 1 end")
+    g.combat = True
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    assert g.owner.calls == 0
+    g.combat = False
+    g.SlashCmdList.AUGUR("live off")
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    assert g.owner.calls == 0
+    g.SlashCmdList.AUGUR("live on")
+    # debug: default off (nothing printed), then one stamped line per modifier event
+    assert g.AugurDB.debug is False
+    before = len(g.printed)
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    assert len(g.printed) == before
+    g.SlashCmdList.AUGUR("debug on")
+    assert g.AugurDB.debug is True
+    ir.shown = False
+    before = len(g.printed)
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    out = list(g.printed.values())[before:]
+    assert len(out) == 1 and "modifier LSHIFT 1: GameTooltip, owner BagBtn, owner.UpdateTooltip" in out[0], out
+    assert re.match(r"\[\d\d:\d\d\] ", out[0]) or "date" not in rt.globals(), out
+    before = len(g.printed)
+    g.combat = True
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    g.combat = False
+    g.fire("MODIFIER_STATE_CHANGED", "LCTRL", 1)
+    tt.shown = False
+    g.fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    out = list(g.printed.values())[before:]
+    assert "skipped (combat)" in out[0] and "ignored" in out[1] and "no tooltip shown" in out[2], out
+    g.SlashCmdList.AUGUR("debug off")
+    assert g.AugurDB.debug is False
 
 
 def test_orrery_rows_run_the_slash_path_and_status():

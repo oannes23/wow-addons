@@ -3,13 +3,13 @@
 local addonName, ns = ...
 local L = ns.L
 
-local pairs, type, print, format, tconcat = pairs, type, print, string.format, table.concat
+local pairs, ipairs, type, print, format, tconcat, tostring, pcall = pairs, ipairs, type, print, string.format, table.concat, tostring, pcall
 
-local DEFAULTS = { version = 1, anchor = "all", hint = true, live = true }
+local DEFAULTS = { version = 1, anchor = "all", hint = true, live = true, debug = false }
 local ANCHORS = { all = true, world = true, off = true }
 
 -- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
-local date, pcall, type = date, pcall, type
+local date = date
 local function Stamp()
   if type(date) ~= "function" then return "" end
   local ok, s = pcall(date, "%H:%M")
@@ -37,14 +37,15 @@ function ns.Command(cmd, arg)
   if cmd == "anchor" and ANCHORS[arg] then
     db.anchor = arg
     ns.Say(format(L["Follow cursor: %s."], ANCHOR_LABEL[arg]))
-  elseif (cmd == "hint" or cmd == "live") and (arg == "on" or arg == "off") then
+  elseif (cmd == "hint" or cmd == "live" or cmd == "debug") and (arg == "on" or arg == "off") then
     db[cmd] = arg == "on"
-    ns.Say(format(cmd == "hint" and L["Hint line: %s."] or L["Live Shift/Alt while hovering: %s."], OnOff(db[cmd])))
+    ns.Say(format(cmd == "hint" and L["Hint line: %s."] or cmd == "live" and L["Live Shift/Alt while hovering: %s."]
+      or L["Debug lines on Shift/Alt: %s."], OnOff(db[cmd])))
   else
     local p = ns.Providers.Summary()
     ns.Say(format(L["Follow cursor: %s · hint %s · live %s · rows from: %s"], ANCHOR_LABEL[db.anchor], OnOff(db.hint),
       OnOff(db.live), #p > 0 and tconcat(p, ", ") or L["Augur only"]))
-    ns.Say(L["/augur anchor all|world|off · hint on|off · live on|off. Hold Shift for more, Alt for IDs."])
+    ns.Say(L["/augur anchor all|world|off · hint on|off · live on|off · debug on|off. Hold Shift for more, Alt for IDs."])
   end
 end
 
@@ -62,20 +63,66 @@ local function OrreryOptions()
   }
 end
 
--- Rebuild the shown tooltip when Shift or Alt changes (SPEC D-005: out of combat only).
-function ns.OnModifier(key)
-  if not (ns.db and ns.db.live) or InCombatLockdown() then return end
-  if type(key) ~= "string" or not (key:find("SHIFT") or key:find("ALT")) then return end
-  for _, tt in pairs({ GameTooltip, ItemRefTooltip }) do
-    if tt and tt:IsShown() and tt.RefreshData and tt.GetPrimaryTooltipInfo and tt:GetPrimaryTooltipInfo() then
-      tt:RefreshData()
+-- Rebuild the shown tooltip when Shift or Alt changes (SPEC D-005: out of combat only). Blizzard's own order
+-- (GameTooltip_OnUpdate, Blizzard_GameTooltip/Mainline/GameTooltip.lua:451, SPEC D-005 amendment): the owner's
+-- UpdateTooltip (bag, bank, merchant and auction rows rebuild themselves, SetOwner included), else the tooltip's own,
+-- else RefreshData (RebuildFromTooltipInfo). Returns the path taken, for /augur debug.
+local function OwnerOf(tt)
+  local ok, owner = pcall(tt.GetOwner, tt)
+  return ok and type(owner) == "table" and owner or nil
+end
+
+local function OwnerName(owner)
+  if not owner then return "none" end
+  local ok, name = pcall(function() return owner.GetName and owner:GetName() end)
+  return ok and type(name) == "string" and name or "unnamed"
+end
+
+function ns.Refresh(tt)
+  if not tt:IsShown() then return "not shown" end
+  local owner = OwnerOf(tt)
+  local path, ok
+  if owner and type(owner.UpdateTooltip) == "function" then
+    path, ok = "owner.UpdateTooltip", pcall(owner.UpdateTooltip, owner)
+  elseif type(tt.UpdateTooltip) == "function" then
+    path, ok = "tooltip.UpdateTooltip", pcall(tt.UpdateTooltip, tt)
+  elseif tt.RefreshData and tt.GetPrimaryTooltipInfo and tt:GetPrimaryTooltipInfo() then
+    path, ok = "RefreshData", pcall(tt.RefreshData, tt)
+  else
+    return "none (no owner or tooltip refresh, no tooltip info)"
+  end
+  if tt:IsShown() then tt:Show() end -- Show on a shown tooltip re-measures it for the lines we added
+  return ok and path or (path .. " (error)")
+end
+
+local TOOLTIPS = { { "GameTooltip", function() return GameTooltip end }, { "ItemRefTooltip", function() return ItemRefTooltip end } }
+
+function ns.OnModifier(key, down)
+  local db = ns.db
+  if not db then return end
+  local isMod = type(key) == "string" and (key:find("SHIFT") or key:find("ALT")) and true or false
+  local combat = InCombatLockdown()
+  local dbg = db.debug
+  if not dbg and (not db.live or combat or not isMod) then return end
+  local head = format("%s %s", tostring(key), tostring(down))
+  if not isMod then ns.Say(format(L["modifier %s: ignored (not Shift or Alt)"], head)) return end
+  if not db.live then ns.Say(format(L["modifier %s: skipped (live off)"], head)) return end
+  if combat then ns.Say(format(L["modifier %s: skipped (combat)"], head)) return end
+  local any
+  for _, t in ipairs(TOOLTIPS) do
+    local tt = t[2]()
+    if tt and tt:IsShown() then
+      any = true
+      local path = ns.Refresh(tt)
+      if dbg then ns.Say(format(L["modifier %s: %s, owner %s, %s"], head, t[1], OwnerName(OwnerOf(tt)), path)) end
     end
   end
+  if dbg and not any then ns.Say(format(L["modifier %s: no tooltip shown"], head)) end
 end
 
 local events = CreateFrame("Frame")
-events:SetScript("OnEvent", function(_, e, key)
-  if e == "MODIFIER_STATE_CHANGED" then ns.OnModifier(key) end
+events:SetScript("OnEvent", function(_, e, key, down)
+  if e == "MODIFIER_STATE_CHANGED" then ns.OnModifier(key, down) end
 end)
 
 EventUtil.ContinueOnAddOnLoaded(addonName, function()

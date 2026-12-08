@@ -15,6 +15,8 @@ local O = {}
 ns.Origin = O
 
 O.CAP = 5 -- rows per source type before "+N more" (a common cloth drops from dozens of mobs)
+O.ROLL_MIN = 3 -- mobs in one zone (or instance) at similar chances that collapse into one row (SPEC D-007 rollup)
+O.ROLL_BAND = 2 -- "similar": within x2 of the place's median chance, either way
 local DIM, GOLD, GREY = { 0.6, 0.6, 0.6 }, { 1, 0.82, 0 }, { 0.5, 0.5, 0.5 }
 local SEP = " \194\183 " -- " · "
 
@@ -94,6 +96,7 @@ local function Percent(c)
 end
 
 local function RowText(r)
+  if r.text then return r.text end -- a rollup row is already text
   if r.skip then return nil end -- a snapshot row left out of the file: counted for "+N more", never drawn
   if r.type == "world" then return r.detail or L["World drop"] end
   local head = LABEL[r.type]
@@ -105,6 +108,64 @@ local function RowText(r)
   if where then text = text .. SEP .. where end
   if r.blocked and r.whyText then text = text .. " (" .. r.whyText .. ")" end
   return text
+end
+
+-- Drop rollup (SPEC D-007): drops with a chance and a place (zone, or instance from the detail text) are grouped by
+-- place. The band is median/BAND .. median*BAND of the place's chances; the in-band mobs collapse into one row when
+-- there are at least ROLL_MIN, shown as the chance (or the range at display precision) and "<place> mobs (N)".
+-- Everything else stays its own row: chances outside the band (far above or below), unavailable rows, rows with no
+-- chance or place, and places with fewer than ROLL_MIN in the band. Returns the individual rows (chance descending, stable)
+-- then the rollups (chance descending). The rows polestar/snapshot carry no rare/elite/boss flag (verified), so a chance
+-- outlier is the only exception that can be told apart.
+local function Rollup(g)
+  local byPlace, places, single, rolled = {}, {}, {}, {}
+  for _, r in ipairs(g) do
+    local place = r.chance and r.available ~= false and not r.blocked and not r.skip
+      and (r.zone or WhereFromDetail(r.detail)) or nil
+    if place then
+      local b = byPlace[place]
+      if not b then b = {} byPlace[place] = b places[#places + 1] = place end
+      b[#b + 1] = r
+    else
+      single[#single + 1] = r
+    end
+  end
+  for _, place in ipairs(places) do
+    local b = byPlace[place]
+    local cs = {}
+    for i, r in ipairs(b) do cs[i] = r.chance end
+    sort(cs)
+    local n = #cs
+    local med = n % 2 == 1 and cs[(n + 1) / 2] or (cs[n / 2] + cs[n / 2 + 1]) / 2
+    local lo, hi = med / O.ROLL_BAND, med * O.ROLL_BAND
+    local inband, out = {}, {}
+    for _, r in ipairs(b) do
+      if r.chance >= lo and r.chance <= hi then inband[#inband + 1] = r else out[#out + 1] = r end
+    end
+    if #inband >= O.ROLL_MIN then
+      local cmin, cmax, first = inband[1].chance, inband[1].chance, inband[1].i
+      for _, r in ipairs(inband) do
+        if r.chance < cmin then cmin = r.chance end
+        if r.chance > cmax then cmax = r.chance end
+        if r.i < first then first = r.i end
+      end
+      local a, z = Percent(cmin), Percent(cmax)
+      rolled[#rolled + 1] = { type = "drop", chance = cmax, i = first, available = true,
+        text = LABEL.drop .. ": " .. (a == z and a or (a:gsub("%%$", "") .. "\226\128\147" .. z)) .. SEP
+          .. format(L["%s mobs (%d)"], place, #inband) }
+      for _, r in ipairs(out) do single[#single + 1] = r end
+    else
+      for _, r in ipairs(b) do single[#single + 1] = r end
+    end
+  end
+  local function byChance(a, b)
+    if (a.chance or 0) ~= (b.chance or 0) then return (a.chance or 0) > (b.chance or 0) end
+    return a.i < b.i
+  end
+  sort(single, byChance)
+  sort(rolled, byChance)
+  for _, r in ipairs(rolled) do single[#single + 1] = r end
+  return single
 end
 
 -- Pure: rows for a list of Polestar source rows. Header, then per type (display order) up to CAP rows, best drop chance
@@ -138,10 +199,14 @@ function O.Format(list, snapshot)
   for _, t in ipairs(order) do
     local g = groups[t]
     for i, r in ipairs(g) do r.i = i end
-    sort(g, function(a, b) -- stable: Polestar's own ranking breaks ties
-      if (a.chance or 0) ~= (b.chance or 0) then return (a.chance or 0) > (b.chance or 0) end
-      return a.i < b.i
-    end)
+    if t == "drop" then
+      g = Rollup(g) -- exceptions first, then the rollups; the cap below counts a rollup as one row
+    else
+      sort(g, function(a, b) -- stable: Polestar's own ranking breaks ties
+        if (a.chance or 0) ~= (b.chance or 0) then return (a.chance or 0) > (b.chance or 0) end
+        return a.i < b.i
+      end)
+    end
     local shown = 0
     for _, r in ipairs(g) do
       local text = RowText(r)

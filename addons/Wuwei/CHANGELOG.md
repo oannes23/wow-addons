@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Match the cheapest listing, never undercut it by 1c** (SPEC D-115). When someone has listed under your carry ask since the plan, the post box now says `cheaper since the plan: ... → match at X` and the Accept key sets their exact price (it used to set 1c less). Reposts offer the live floor itself, too. At the same price the newer auction sells first, so matching is enough.
+
 ## 0.25.0 (unreleased)
 - **Tooltips list the recipes an item goes into** (SPEC D-114). Hold Shift on an item: a `Used in` block, by profession (the one with the highest skill first), each recipe as `<skill>  <name>` with the highest skill first, up to 8 per profession and `+N more`. Names only, no prices. With the pipeline's new full reagent index (`reagentOf`) it lists every recipe the item is a reagent in; with older data it falls back to the best (at most 3) priced crafts per item. Without Augur the block shows below the price block, again only on Shift.
 - **Chat lines carry a local timestamp** (repo ADR 0005): every line this addon prints starts with `[HH:MM] `, your computer's local time (no stamp if the client has no clock).

@@ -187,19 +187,23 @@ def test_verdict_rules():
     assert (v.action, v.price, v.net) == ("post", 98800, 34980), (v.action, v.price, v.net)  # 0.85 x 9g88 - 4g90
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 187000})
     assert (v.action, v.price) == ("post", 98800)                   # the wall is above the ask: keep the ask
+    v = verdict(rt, ns, 7976, {"ready": True, "lowest": 98800})
+    assert (v.action, v.price) == ("post", 98800)                   # a listing at the ask: post at the ask
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 95000, "below": 2})
-    assert (v.action, v.price) == ("undercut", 94999) and "2 under the ask" in strip(v.text)
+    # D-115: match the cheapest other listing, never 1c under it
+    assert (v.action, v.price) == ("match", 95000) and "2 under the ask" in strip(v.text)
+    assert "→ match at 9g 50s" in strip(v.text), strip(v.text)
     # The floor is max(min, break-even on the basis, 80 % of the ask): 79040 here.
-    v = verdict(rt, ns, 7976, {"ready": True, "lowest": 79041})
-    assert (v.action, v.price) == ("undercut", 79040)
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 79040})
+    assert (v.action, v.price) == ("match", 79040)                  # matching at the floor is allowed
+    v = verdict(rt, ns, 7976, {"ready": True, "lowest": 79039})
     assert v.action == "hold" and v.price is None and "HOLD" in strip(v.text), strip(v.text)
     # A real cost basis above the plan's buy limit lifts the floor to break-even after the cut.
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 85000}, 80000)
     assert v.action == "hold" and v.floor == 94118, v.floor
-    # No copper values at this house: the undercut lands on a whole silver.
+    # No copper values at this house: every listing is whole silver, so the match is the listing's own price.
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 95000, "step": 100})
-    assert v.price == 94900
+    assert v.price == 95000
 
 
 def sell_item(g, ah, item, price=0):
@@ -236,7 +240,7 @@ def test_post_box_listing_mode():
     assert len(g.filledWith) == 0, "nothing is written without the key"
     rt.execute("ITEMS[7976] = { { 90000 }, { 95000 } }")
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    assert "undercut since the plan: cheapest 9g (2 under the ask) → post at 8g 99s 99c" in box(g), box(g)
+    assert "cheaper since the plan: cheapest 9g (2 under the ask) → match at 9g" in box(g), box(g)
     # At a faction house the post box has no carry lines.
     g.zone, g.subzone = "Orgrimmar", ""
     ns.House.ResetProbe()
@@ -251,16 +255,16 @@ def test_accept_sets_the_price():
     ah = g.AuctionHouseFrame
     ah.shown = True
     rt.execute("ITEMS[7976] = { { 90000 } }")
-    itf = sell_item(g, ah, 7976, price=90000)                   # Blizzard's default: the cheapest listing's price
+    itf = sell_item(g, ah, 7976, price=10000)                   # Blizzard's vendor-based default
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey); g.flushTimers()
     assert len(g.filledWith) == 0 and "press Accept to set" in box(g), box(g)
     g.Wuwei_Accept()
-    assert list(g.filledWith.values()) == [89999] and itf.price == 89999, (list(g.filledWith.values()), itf.price)
+    assert list(g.filledWith.values()) == [90000] and itf.price == 90000, (list(g.filledWith.values()), itf.price)
     assert " · set" in box(g), box(g)
     itf.price = 85000; itf.UpdatePostState(itf); g.flushTimers()   # a typed price stays until the next press
     assert itf.price == 85000
     g.Wuwei_Accept()
-    assert itf.price == 89999
+    assert itf.price == 90000                                   # D-115: matched, not 1c under
     # HOLD: the first press explains and writes nothing; a second press sets the plan ask anyway.
     rt.execute("ITEMS[7976] = { { 70000 } }")
     g.blizzSet(itf, 70000)

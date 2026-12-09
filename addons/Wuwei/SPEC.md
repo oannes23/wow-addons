@@ -668,6 +668,14 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
     new unfiltered field from the pipeline (lead decision, nothing changed there).
   - Harness: `tools/luatest/wuwei_d114_test.py`.
 
+- D-115 (2026-12-09, owner's standing rule since 2026-12-07: match the cheapest other listing, never undercut it by 1c): **The listing verdict and the repost offer match; they never undercut.** Amends D-073 (rule b), D-090 and D-101. Part of the 2026-12-09 posting-UX plan (Patch A); the full post decision block (EV by duration, HOLD alternatives, set pieces) will amend this decision later.
+  - **Verdict (`Carry.Verdict`):** a cheapest other listing under the ask gives action `match` (was `undercut`) at `floor(low / step) * step`, i.e. the listing's own price (a house without copper values lists whole silver, so the step never moves it). A listing at or above the ask gives `post` at the ask. Matching at exactly the floor is allowed; under it is `hold` as before. The line reads `cheaper since the plan: cheapest X (N under the ask) → match at X`.
+  - **Reposts (`Repost.Judge`, `Repost.Clean`):** the live price offered is the live floor itself (was floor - 1c). An entry whose `floor` field keeps its `min` shows that floor as the price before the live check, whatever the export's `suggest` says (the export may still write floor - 1c; the pipeline is asked to match too). The rule-11 cost guard is unchanged and sees the slightly larger gain.
+  - **Why:** at the same price the newer post sells first (Blizzard's own undercut tutorial, `reference/auction-house.md`), so a match is ahead of every older listing at that price; a 1c undercut only starts a race and gives the cheapest buyers a lower anchor. `reference/auction-house.md` notes an [INFER] in favour of the 1c undercut (a later matcher passes ours); the owner's rule overrides that inference, and it is recorded there.
+  - Player state written: none new (the price box via the Accept key, as D-101).
+  - **What breaks:** a later matcher passes our post at the same price (accepted under the rule).
+  - Harness: `wuwei_carry_test.py` (verdict matrix, the post box, the Accept key), `wuwei_loop_test.py` (repost price and guard).
+
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
 

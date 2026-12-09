@@ -4,7 +4,7 @@
 --   1. Key queue (Keys.lua): CARRY plays lead the queue; buy side at 114, sell side at 117.
 --   2. Tooltip line: "Wuwei: CARRY ≤ 4g 90s ×2 → BW 9g 88s (min 6g 10s) · 2h".
 --   3. Listing verdict in the post box (Post.lua): the plan ask re-judged against the live listings Blizzard's sell
---      frame loaded, so an undercut since the snapshot is answered before the Post click.
+--      frame loaded, so a cheaper listing since the snapshot is answered before the Post click.
 -- Read-only: no AH action here. Live listings are read from the sell frame's own search results.
 local _, ns = ...
 local L = ns.L
@@ -267,10 +267,12 @@ end
 -- Pure. e = Carry.Item entry; live = { lowest = copper per unit of the cheapest listing that isn't yours (nil = none
 -- listed), below = other listings under the ask, ready = results loaded, step = price granularity (1c, or 1s when
 -- the house has no copper values) }; basis = your cost per unit or nil.
--- Returns { action = "wait"|"post"|"undercut"|"hold", price, floor, net, text }.
---   post:     no cheaper listing than the ask → the ask.
---   undercut: someone listed under the ask since the plan → 1c under them, if that stays at or above the floor.
---   hold:     1c under them would break the floor → don't post; wait for the cheap one to sell or carry it back.
+-- Returns { action = "wait"|"post"|"match"|"hold", price, floor, net, text }.
+--   post:  no listing under the ask → the ask.
+--   match: someone listed under the ask since the plan → their price, if it stays at or above the floor (D-115: the
+--          owner's rule is to match the cheapest other listing, never to undercut it by 1c; at the same price the newer
+--          post sells first, reference/auction-house.md).
+--   hold:  their price would break the floor → don't post; wait for the cheap one to sell or carry it back.
 -- floor = max(entry min, break-even on the cost basis after the cut, FLOOR_SHARE x ask): playbook §G never starts a
 -- post 20 %+ under the market, and the ask is that market as the plan saw it.
 Carry.FLOOR_SHARE = 0.8
@@ -289,15 +291,15 @@ function Carry.Verdict(e, live, basis)
   if not low then
     v.action, v.price = "post", e.ask
     v.text = format(L["none listed: post at the plan ask %s"], Money(e.ask))
-  elseif low > e.ask then
+  elseif low >= e.ask then
     v.action, v.price = "post", e.ask
     v.text = format(L["cheapest other %s: post at the plan ask %s"], Money(low), Money(e.ask))
   else
     local step = live.step or 1
-    local target = floor((low - 1) / step) * step
+    local target = floor(low / step) * step -- D-115: match (a house without copper values lists whole silver anyway)
     if target >= fl then
-      v.action, v.price = "undercut", target
-      v.text = format(L["undercut since the plan: cheapest %s (%d under the ask) → post at %s"], Money(low),
+      v.action, v.price = "match", target
+      v.text = format(L["cheaper since the plan: cheapest %s (%d under the ask) → match at %s"], Money(low),
         live.below or 1, Money(target))
     else
       v.action = "hold"
@@ -309,7 +311,7 @@ function Carry.Verdict(e, live, basis)
   return v
 end
 
-local VERDICT_COLORS = { post = "ff40e060", undercut = "ffffd200", hold = "ffff5050", wait = "ffa0a0a0" }
+local VERDICT_COLORS = { post = "ff40e060", match = "ffffd200", hold = "ffff5050", wait = "ffa0a0a0" }
 
 -- Display lines for the post box.
 function Carry.Lines(e, v)

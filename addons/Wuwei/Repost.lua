@@ -25,8 +25,12 @@ local function Clean(raw)
   local auction, item, house = PosInt(raw.auction), PosInt(raw.item), PosInt(raw.house)
   local ours, suggest, min = Num(raw.ours), Num(raw.suggest), Num(raw.min)
   if not (auction and item and house and ours and ours > 0 and suggest and suggest > 0 and min) then return nil end
+  -- D-115: match the floor, never 1c under it. The export's `suggest` may still be floor - 1c: offer the floor
+  -- itself when the entry carries one that keeps its min.
+  local fl = Num(raw.floor)
+  if fl and fl > 0 and fl >= min then suggest = fl end
   return { auction = auction, item = item, house = house, ours = ours, suggest = suggest, min = min,
-    floor = Num(raw.floor), deposit = Num(raw.deposit) or 0 }
+    floor = fl, deposit = Num(raw.deposit) or 0 }
 end
 
 -- Every usable entry in file order.
@@ -98,14 +102,14 @@ end
 
 -- Pure. e = entry, owned = { unit, qty } (live), live = { floor = cheapest unit not ours or nil, cancel = copper or nil },
 -- cut = the house's cut. Returns { action = "offer"|"skip"|"guard", reason, price, gain, cost, cancelKnown }.
---   skip:  ours is no longer above the live floor (nobody cheaper, or we are the floor), or the new price (floor - 1c)
---          would sit under the entry's min.
+--   skip:  ours is no longer above the live floor (nobody cheaper, or we are the floor), or the new price (the floor:
+--          D-115 matches it, never 1c under) would sit under the entry's min.
 --   guard: deposit + cancel cost over GUARD x gain; gain [INFER] = qty x (price - min) x (1 - cut).
 function Repost.Judge(e, owned, live, cut)
   if not owned then return { action = "skip", reason = "gone" } end
   local fl = live and live.floor
   if not fl or fl >= owned.unit then return { action = "skip", reason = "floor" } end
-  local price = fl - 1
+  local price = fl -- D-115: match
   if price < e.min or price <= 0 then return { action = "skip", reason = "min" } end
   local gain = owned.qty * (price - e.min) * (1 - (cut or 0))
   local cancel = live and Num(live.cancel)

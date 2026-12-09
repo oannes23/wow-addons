@@ -207,7 +207,7 @@ end
 -- the price box to the carry verdict's price. One explicit press, so no timing: the press runs outside Blizzard's
 -- UpdatePostState call stack, where a write is overwritten by the rest of LargeMoneyInputFrame:SetAmount (D-075), and
 -- nothing guesses whether a price was typed. Post clicks after an addon SetAmount go through [INGAME 11-28, n~8].
---   post / undercut: set the verdict price.
+--   post / match: set the verdict price (D-115: match the cheapest other listing, never 1c under it).
 --   hold: say why; a second press within HOLD_CONFIRM seconds on the same item sets the plan ask anyway (it queues
 --         behind the cheaper listing; your deposit, your call).
 --   wait: the item's listings aren't loaded yet; press again.

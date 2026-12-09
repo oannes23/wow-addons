@@ -251,15 +251,15 @@ def test_repost_offered_and_costed():
     assert head_signal(ns) == "REPOST", "the repost leads the queue"
     assert len(list(ns.Repost.All().values())) == 1                                            # three bad entries ignored
     head, step = pk.banner(g)
-    assert "REPOST" in head and "cancel and post at 89c" in head, head
+    assert "REPOST" in head and "cancel and post at 90c" in head, head          # D-115: the floor, not the export's floor - 1c
     pk.press(g, "accept")                                                                       # search
     assert [s.id for s in g.sent.values()] == [2589] and ns.Keys.state.phase == "searching"
     g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
     n = len(g.printed)
     pk.press(g, "accept")                                                                       # live check passes
     out = say(g, n)
-    assert "cancel your auction in Blizzard's Auctions tab" in out and "post at 89c" in out and "cancel cost 10c" in out, out
-    assert "Cancel it in Blizzard's Auctions tab, then post at 89c" in pk.banner(g)[1]
+    assert "cancel your auction in Blizzard's Auctions tab" in out and "post at 90c" in out and "cancel cost 10c" in out, out
+    assert "Cancel it in Blizzard's Auctions tab, then post at 90c" in pk.banner(g)[1]
     assert not [c for c in g.ahCalls.values() if c.name in ("CancelAuction", "PostCommodity", "PostItem")], "never cancels or posts"
     # the auction leaves the owned list (the player cancelled it): the entry leaves the queue
     rt.execute("OWNED = {}")
@@ -274,7 +274,7 @@ def test_repost_live_price_uses_the_current_floor():
     pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
     n = len(g.printed)
     pk.press(g, "accept")
-    assert "post at 99c" in say(g, n)                                                           # floor - 1c, not the stale suggest
+    assert "post at 1s" in say(g, n)                                                            # the live floor matched, not the stale suggest
 
 
 def test_repost_skipped_when_floor_not_under_ours():
@@ -309,7 +309,7 @@ def test_repost_skipped_when_ours_is_gone_or_under_min():
 
 
 def test_repost_cost_guard_rule_11():
-    # gain = 20 x (89 - 60) x 0.95 = 551c; 10 % = 55c. deposit 100c: refused, with the numbers shown.
+    # gain = 20 x (90 - 60) x 0.95 = 570c (D-115: the floor matched); 10 % = 57c. deposit 100c: refused, with the numbers shown.
     rt, ns, g = boot()
     rt.execute("local ns = ...  ns.PLAN.reposts.items[1].deposit = 100", ns)
     g.fire("OWNED_AUCTIONS_UPDATED")
@@ -317,9 +317,9 @@ def test_repost_cost_guard_rule_11():
     n = len(g.printed)
     pk.press(g, "accept")
     out = say(g, n)
-    assert "not offered" in out and "deposit 1s" in out and "rule 11" in out and "gain 5s 51c" in out, out
+    assert "not offered" in out and "deposit 1s" in out and "rule 11" in out and "gain 5s 70c" in out, out
     assert head_signal(ns) != "REPOST" and not [c for c in g.ahCalls.values() if c.name == "CancelAuction"]
-    # the cancel cost counts too: deposit 0, cancel cost 60c > 55c
+    # the cancel cost counts too: deposit 0, cancel cost 60c > 57c
     rt, ns, g = boot()
     rt.execute("cancelCost = 60")
     g.fire("OWNED_AUCTIONS_UPDATED")
@@ -327,14 +327,14 @@ def test_repost_cost_guard_rule_11():
     n = len(g.printed)
     pk.press(g, "accept")
     assert "not offered" in say(g, n)
-    # at the limit it is offered: 55c cost against 551c gain
+    # at the limit it is offered: 57c cost against 570c gain
     rt, ns, g = boot()
-    rt.execute("cancelCost = 55")
+    rt.execute("cancelCost = 57")
     g.fire("OWNED_AUCTIONS_UPDATED")
     pk.press(g, "accept"); g.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
     n = len(g.printed)
     pk.press(g, "accept")
-    assert "post at 89c" in say(g, n)
+    assert "post at 90c" in say(g, n)
 
 
 def test_repost_toggle_and_house():

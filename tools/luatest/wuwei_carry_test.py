@@ -306,6 +306,25 @@ def test_accept_on_every_item_not_just_the_first():
         assert " · set" in box(g), box(g)
 
 
+def test_live_item_results_are_per_unit_d121():
+    """P-028 / D-121: an item search result's buyoutAmount is already per unit, also for quantity > 1. Five copies at
+    9g 50s each must read 9g 50s (not 1g 90s), and `below` counts units."""
+    rt, ns, g = boot()
+    at_blackwater(g)
+    rt.execute("ITEMS[7976] = { { 95000, 5 }, { 99000, 2 }, { 50000, 3, true } }")   # the last one is ours: skipped
+    itf = sell_item(g, g.AuctionHouseFrame, 7976)
+    live = ns.Carry.Live(itf, False, 7976, 98800, itf.item)
+    assert (live.lowest, live.first, live.below) == (95000, 50000, 5), (live.lowest, live.first, live.below)
+    v = ns.Carry.Verdict(ns.Carry.Item(7976), live, None)
+    assert (v.action, v.price) == ("match", 95000), (v.action, v.price)   # was a phantom HOLD at 19000
+    # commodities: other sellers' units under the ask, not price rows
+    rt.execute("LISTINGS[7976] = { { 4, 90000 }, { 3, 95000 }, { 9, 120000 } }")
+    rt.execute("function C_AuctionHouse.GetCommoditySearchResultInfo(id, i) local r = LISTINGS[id] and LISTINGS[id][i] "
+               "return r and { itemID = id, quantity = r[1], unitPrice = r[2], numOwnerItems = (i == 1) and 1 or 0 } or nil end")
+    live = ns.Carry.Live(None, True, 7976, 98800)
+    assert (live.lowest, live.below) == (90000, 6), (live.lowest, live.below)
+
+
 def test_live_ignores_the_previous_items_listings():
     rt, ns, g = boot()
     at_blackwater(g)

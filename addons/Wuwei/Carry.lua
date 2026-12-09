@@ -345,8 +345,8 @@ end
 
 -- Live listings for the item in Blizzard's sell frame. f = the active sell frame, isCommodity, itemID, ask, loc = the
 -- frame's ItemLocation. Items: results under Carry.SellKey(loc) (falling back to the frame's `listDisplayedItemKey`
--- when there is no loc); results that contain your own auction are skipped. Commodities: units per result minus
--- `numOwnerItems`.
+-- when there is no loc); results that contain your own auction are skipped; `buyoutAmount` is per unit (P-028, D-121).
+-- Commodities: units per result minus `numOwnerItems`. `below` counts other sellers' units under the ask.
 function Carry.Live(f, isCommodity, itemID, ask, loc)
   local AH = C_AuctionHouse
   local lowest, below, any, first = nil, 0, false, nil
@@ -358,9 +358,10 @@ function Carry.Live(f, isCommodity, itemID, ask, loc)
       if r then
         any = true
         if r.unitPrice and (not first or r.unitPrice < first) then first = r.unitPrice end
-        if (r.quantity or 0) - (r.numOwnerItems or 0) > 0 and r.unitPrice and r.unitPrice > 0 then
+        local others = (r.quantity or 0) - (r.numOwnerItems or 0)
+        if others > 0 and r.unitPrice and r.unitPrice > 0 then
           if not lowest or r.unitPrice < lowest then lowest = r.unitPrice end
-          if ask and r.unitPrice < ask then below = below + 1 end
+          if ask and r.unitPrice < ask then below = below + others end -- units, not price rows (D-121)
         end
       end
     end
@@ -379,11 +380,12 @@ function Carry.Live(f, isCommodity, itemID, ask, loc)
     local r = AH.GetItemSearchResultInfo(key, i)
     if r then
       any = true
-      local unit = r.buyoutAmount and r.buyoutAmount > 0 and floor(r.buyoutAmount / math.max(1, r.quantity or 1)) or nil
+      -- D-121 (P-028): an item result's buyoutAmount is already per unit, whatever its quantity.
+      local unit = r.buyoutAmount and r.buyoutAmount > 0 and r.buyoutAmount or nil
       if unit and (not first or unit < first) then first = unit end
       if unit and not r.containsOwnerItem then
         if not lowest or unit < lowest then lowest = unit end
-        if ask and unit < ask then below = below + 1 end
+        if ask and unit < ask then below = below + math.max(1, r.quantity or 1) end -- units, not listings
       end
     end
   end

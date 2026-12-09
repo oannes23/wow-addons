@@ -676,6 +676,11 @@ chat: Wuwei STEAL [Formula: ...] listed at 20s · fair 94s (21%) · alert ≤ 47
   - **What breaks:** a later matcher passes our post at the same price (accepted under the rule).
   - Harness: `wuwei_carry_test.py` (verdict matrix, the post box, the Accept key), `wuwei_loop_test.py` (repost price and guard).
 
+- D-121 (2026-12-09, review of the posting UX): **`Carry.Live` reads item results per unit (P-028).** An item search result's `buyoutAmount` is already the price of one copy, also when the auction holds several. `Carry.Live` divided it by `quantity`, as Sellers.lua did before D-109, so five copies at X each read as X/5: a phantom undercut, or a phantom HOLD, on exactly the multi-copy items the carry list holds (recipes, patterns, pet cages). Now `unit = buyoutAmount`. `live.below` counts other sellers' **units** under the ask (items: `quantity` per listing; commodities: `quantity - numOwnerItems` per price row), so the verdict's `(N under the ask)` is a unit count. The other readers of `buyoutAmount` were checked: Sellers (fixed in D-109), Steals (per unit already), Ledger and Repost (`GetOwnedAuctions` rows, where an active row is per unit and a Sold row is the total, `reference/auction-house.md`). Pitfall P-030 records the lesson.
+  - Player state written: none.
+  - **What breaks:** nothing known; a mixed auction with a bid and no buyout is still skipped (no buyout, no price).
+  - Harness: `wuwei_carry_test.py::test_live_item_results_are_per_unit_d121`.
+
 ## Ledger export (`WuweiDB.ledger`, schema version 1)
 SavedVariables file: `WTF/Account/<acct>/SavedVariables/Wuwei.lua` (WoW names the file after the addon, not the variable; cf. ItemDataExport.lua holding `ItemDataExportDB`), a Lua table assignment `WuweiDB = { ... }`. The pipeline importer is `wowf-analysis import-ledger`. A pipeline importer reads `ledgerVersion` and `ledger` and ignores every other key (`enabled`, `tooltip`, `post`, `house`, `version`, `ledgerState`, `ledgerQuery`). All money is **integer copper**; all times are **server Unix seconds** (`GetServerTime()`, UTC).
 

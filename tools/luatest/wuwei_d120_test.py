@@ -137,6 +137,31 @@ def test_live_box_match_hold_and_set_piece():
     assert len(g.filledWith) == n and itf.price == 10000
 
 
+def test_opportunity_line():
+    rt, ns, g = boot()
+    pc.at_blackwater(g)
+    # Horde: sold at 9g on 5 sales; Blackwater: 3 sold per day
+    rt.execute("local ns = ... ns.PRICES = { houses = { 114, 117 }, items = { [7976] = ',,,,90000,5,20;,,,,,10,30' } }", ns)
+    rt.execute("ITEMS[7976] = { { 95000 } }")
+    itf = pc.sell_item(g, g.AuctionHouseFrame, 7976, price=0)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    txt = pc.box(g)
+    vendor = ns.Post.Read().vendor or 0
+    horde = 90000 * 0.95 - vendor * 0.025 * 24
+    want = "elsewhere: Horde ~%s net" % ns.Prices.Money(horde)
+    assert want in txt and "(per unit)" in txt, (want, txt)
+    lines = txt.split("\n")
+    assert lines.index([l for l in lines if l.startswith("elsewhere:")][0]) < lines.index([l for l in lines if l.startswith("Paid")][0])
+    # on a HOLD the same line is the carry-back alternative
+    rt.execute("ITEMS[7976] = { { 60000 } }")
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    assert "carry back: Horde ~" in pc.box(g), pc.box(g)
+    # nothing known elsewhere: no line
+    rt.execute("local ns = ... ns.PRICES = nil", ns)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    assert "carry back" not in pc.box(g) and "elsewhere" not in pc.box(g), pc.box(g)
+
+
 def main():
     for k, t in list(globals().items()):
         if k.startswith("test_"):

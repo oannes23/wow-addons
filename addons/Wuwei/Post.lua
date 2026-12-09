@@ -273,6 +273,28 @@ function Post.DecisionLines(v, ctx)
   return out
 end
 
+-- D-120: the opportunity line. What the item would bring elsewhere, per unit (Exits.Best over the other houses: the
+-- AH net of that house's cut less one expired 24 h deposit, disenchanting, the vendor), shown, never subtracted: it
+-- says whether selling here beats the best other exit. On a HOLD it is the "carry back" alternative. Reads only.
+function Post.Elsewhere(id, house, vendor, hold)
+  local X = ns.Exits
+  if not (X and X.Best and id) then return nil end
+  local houses = {}
+  for _, h in ipairs((ns.USES and ns.USES.houses) or { 114, 117 }) do if h ~= house then houses[#houses + 1] = h end end
+  local ok, b = pcall(X.Best, id, { houses = houses, vendorUnit = vendor })
+  if not (ok and b and b.exits and #b.exits > 0) then return nil end
+  local Money, parts = ns.Prices.Money, {}
+  for _, x in ipairs(b.exits) do
+    if x.kind == "ah" and x.v > 0 then
+      local lab = ns.Carry and ns.Carry.LABEL[x.house]
+      parts[#parts + 1] = format(L["%s ~%s net"], lab and L[lab] or ns.Plan.HouseName(x.house), Money(x.v))
+    elseif x.kind == "de" then parts[#parts + 1] = format(L["DE ~%s"], Money(x.v))
+    elseif x.kind == "vendor" then parts[#parts + 1] = format(L["vendor %s"], Money(x.v)) end
+  end
+  if #parts == 0 then return nil end
+  return GREY .. (hold and L["carry back: "] or L["elsewhere: "]) .. table.concat(parts, " · ") .. L[" (per unit)"] .. "|r"
+end
+
 -- Pure: display lines for a Compute result. c.carry (set by Post.Update) = the item's carry line at this house: it is
 -- then the single source of the price rule (D-122), so the daily plan's line and floor are left out.
 function Post.Lines(c)
@@ -288,6 +310,7 @@ function Post.Lines(c)
   else
     lines[#lines + 1] = L["not in the plan"]
   end
+  if c.elsewhere then lines[#lines + 1] = c.elsewhere end -- D-120: the opportunity line, never subtracted
   -- D-118: paid, sell at, profit if sold, deposit at risk (replaces the separate deposit, price, cut and basis lines)
   local r = c.profit or Post.Profit({ qty = c.qty, price = c.price, rate = c.rate, basis = c.basis, basisQty = c.basisQty,
     deposits = c.deposits, deposit = c.deposit, duration = c.duration })
@@ -616,6 +639,7 @@ function Post.Update()
       thin = perDay and hd and (hd.n or 0) < Post.THIN_N, ahead = ahead,
       sellQueue = ns.Keys and ns.Keys.SellSelect and ns.Keys.SellSelect() })
   end
+  c.elsewhere = Post.Elsewhere(s.itemID, s.house, s.vendor, v and v.action == "hold")
   local lines = Post.Lines(c)
   if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
     local sig = s.itemID .. v.action .. tostring(v.price)

@@ -41,6 +41,7 @@ function Keys.Mode(play, house)
   if sig == "BUY" then return "buy" end
   if sig == "SELL" then return "sell" end
   if sig == "REPOST" then return "repost" end -- D-090
+  if sig == "RELIST" then return "sell" end -- D-123: an expiry back in the bags
   if sig == "CARRY" and play.item.mode then return play.item.mode end -- per route and house (D-079)
   if sig == "SHUTTLE" or sig == "CARRY" then return (house == ns.Plan.BLACKWATER) and "sell" or "buy" end
 end
@@ -128,8 +129,10 @@ local function SortSells(sells, house)
   for i, p in ipairs(sells) do
     local r = p.item and p.item.signal == "CARRY" and Keys.SellRank(p, house)
     if r then p.item.likelyHold = r.likelyHold or nil end
-    -- carry lines first (by rank), then the daily plan's SELL rows in plan order
-    keyed[#keyed + 1] = { p = p, i = i, carry = r and 0 or 1, hold = (r and r.likelyHold) and 1 or 0, profit = r and r.profit or 0 }
+    -- carry lines first (by rank), then expiries to relist (D-123, newest first), then the daily plan's SELL rows
+    local relist = p.item and p.item.signal == "RELIST"
+    keyed[#keyed + 1] = { p = p, i = i, carry = r and 0 or (relist and 1 or 2), hold = (r and r.likelyHold) and 1 or 0,
+      profit = r and r.profit or 0 }
   end
   table.sort(keyed, function(a, b)
     if a.carry ~= b.carry then return a.carry < b.carry end
@@ -157,6 +160,14 @@ function Keys.Rebuild()
     if g then local t = mode == "sell" and sells or buys t[#t + 1] = g end
   end
   for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do carried[p.id] = true Add(p) end
+  if Keys.SellSelect() and ns.Stock then -- D-123: expiries with no carry line, after the carry sells
+    for _, r in ipairs(ns.Stock.Returns(house)) do
+      if not carried[r.id] then
+        carried[r.id] = true
+        Add({ id = r.id, gain = 0, item = { signal = "RELIST", mode = "sell", sellMin = r.unit, relist = r } })
+      end
+    end
+  end
   for _, p in ipairs(ns.Plan.Plays(house)) do
     if Keys.PlanPlay(p) and not carried[p.id] then Add(p) end
   end

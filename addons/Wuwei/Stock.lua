@@ -181,3 +181,65 @@ function Stock.Text(h, short)
   if h.stale then parts[#parts + 1] = format(L["as of %s"], ns.Plan.AgeText(h.now - h.oldest)) end
   return #parts > 0 and (head .. " (" .. table.concat(parts, " · ") .. ")") or head
 end
+
+----------------------------------------------------------------------------------------------------
+-- Expiries to relist (SPEC D-123, report B9): items in this character's bags whose newest auction row in the ledger
+-- (post, sold, expired, cancel; book not main) is an expiry at this house within RETURN_DAYS, that have a cost basis
+-- and no carry line. They join the sell queue after the carry lines (Keys.lua), and the post box prices them like a
+-- carry line whose min is break-even: match the cheapest listing if it keeps break-even, else HOLD (Carry.Verdict).
+----------------------------------------------------------------------------------------------------
+Stock.RETURN_DAYS = 7
+local AUCTION_KINDS = { post = true, sold = true, expired = true, cancel = true }
+
+local last, lastKey -- itemID -> the newest auction row { kind, ts, house, unit }
+local function LastIndex()
+  local entries = ns.Ledger and ns.Ledger.Entries() or {}
+  local key = #entries .. ":" .. tostring(ns.Ledger and ns.Ledger.added or 0)
+  if last and lastKey == key then return last end
+  last, lastKey = {}, key
+  for _, e in ipairs(entries) do
+    if AUCTION_KINDS[e.kind] and e.book ~= "main" and type(e.itemID) == "number" and Num(e.ts) then
+      local p = last[e.itemID]
+      if not p or e.ts >= p.ts then
+        last[e.itemID] = { kind = e.kind, ts = e.ts, house = e.house, unit = Num(e.unit) or (p and p.unit) }
+      elseif not p.unit then p.unit = Num(e.unit) end
+    end
+  end
+  return last
+end
+local invalidate = Stock.Invalidate
+function Stock.Invalidate() invalidate() last, lastKey = nil, nil end
+
+-- The relist entry for one item at `house`, or nil: { id, unit (its last listed price), ts (the expiry), bags, basis }.
+function Stock.Return(id, house, now)
+  now = now or (GetServerTime and GetServerTime()) or 0
+  local r = LastIndex()[id]
+  if not (r and r.kind == "expired" and r.house == house and now - r.ts <= Stock.RETURN_DAYS * 86400) then return nil end
+  if ns.Carry and ns.Carry.Item(id) then return nil end -- a carry line is its own play
+  local bags = LiveBags(id)
+  if not (bags and bags > 0) then return nil end
+  local basis = ns.Ledger and ns.Ledger.CostBasis(id)
+  if not basis then return nil end
+  return { id = id, unit = r.unit, ts = r.ts, bags = bags, basis = basis }
+end
+
+-- Every relist entry at `house`, newest expiry first.
+function Stock.Returns(house, now)
+  local out = {}
+  for id in pairs(LastIndex()) do
+    local r = Stock.Return(id, house, now)
+    if r then out[#out + 1] = r end
+  end
+  table.sort(out, function(a, b) if a.ts ~= b.ts then return a.ts > b.ts end return a.id < b.id end)
+  return out
+end
+
+-- A Carry.Item-shaped entry for the verdict: ask = the last listed price (else break-even), min = 0, so the gate is
+-- break-even on the cost basis after this house's cut. relist = the Return.
+function Stock.RelistLine(id, house, now)
+  local r = house and Stock.Return(id, house, now)
+  if not r then return nil end
+  local cut = ns.Carry.CutAt(house)
+  local be = math.ceil(r.basis / (1 - cut))
+  return { id = id, from = house, to = house, cut = cut, ask = math.max(r.unit or 0, be), min = 0, qty = 0, relist = r }
+end

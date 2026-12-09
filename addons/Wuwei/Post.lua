@@ -457,6 +457,7 @@ local function Line(s)
   local e = Carry.Item(s.itemID)
   if e and e.to ~= s.house then return nil end -- D-079
   if e and Carry.SetPiece(e) then e.setPiece = true end -- D-120: never under cost
+  if not e and ns.Stock then e = ns.Stock.RelistLine(s.itemID, s.house) end -- D-123: an expiry with no carry line
   return e
 end
 

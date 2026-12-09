@@ -226,6 +226,9 @@ function Plan.Rule(it, house)
     return ns.Carry.Rule(it, house)
   elseif sig == "REPOST" and ns.Repost then
     return ns.Repost.Rule(it)
+  elseif sig == "RELIST" and it.relist then -- D-123: an expiry back in the bags, priced at the sell frame
+    return format(L["relist (expired %s ago, last at %s): match if ≥ break-even"],
+      Plan.AgeText(math.max(0, Plan.Now() - (it.relist.ts or 0))), it.relist.unit and Plan.Money(it.relist.unit) or "?")
   end
   local ref = Plan.RefPrice(it, house)
   return ref and ("ref " .. Plan.Money(ref)) or ""

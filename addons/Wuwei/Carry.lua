@@ -406,6 +406,11 @@ function Carry.Lines(e, v)
   local Money = ns.Plan.Money
   local head = format(L["CARRY plan: ask %s · floor %s · bought ≤ %s"], Money(e.ask), Money(v.floor),
     e.buyMax and Money(e.buyMax) or "?")
+  if e.relist then -- D-123: an expiry back in the bags with no carry line
+    head = format(L["RELIST (expired %s ago, no carry line): last listed at %s · floor %s (your break-even)"],
+      ns.Plan.AgeText(math.max(0, (GetServerTime and GetServerTime() or 0) - (e.relist.ts or 0))),
+      e.relist.unit and Money(e.relist.unit) or "?", Money(v.floor))
+  end
   local body = "|c" .. (VERDICT_COLORS[v.action] or "ffffffff") .. v.text .. "|r"
   if v.net then body = body .. format(L[" · net %s%s/u"], v.net >= 0 and "+" or "-", Money(math.abs(v.net))) end
   return { ns.Plan.Colorize("CARRY", head), body }

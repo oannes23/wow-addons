@@ -141,7 +141,8 @@ def test_money_parsing():
     assert P("12345") == 12345 and P(" 7c ") == 7 and P("4G90S") == 49000
     for bad in ("", "abc", "4x", "g", "90s4g", "4g4g", "4g90", "-5", "1.5g", "99999999999999g", None):
         assert P(bad) is None, bad
-    assert ns.CarryList.ParseQty("3") == 3 and ns.CarryList.ParseQty("0") is None and ns.CarryList.ParseQty("2g") is None
+    assert ns.CarryList.ParseQty("3") == 3 and ns.CarryList.ParseQty("0") == 0 and ns.CarryList.ParseQty("2g") is None
+    assert ns.CarryList.ParseQty("-1") is None and ns.CarryList.ParseQty("1000001") is None
     assert ns.CarryList.FormatMoney(49000) == "4g90s" and ns.CarryList.FormatMoney(0) == ""
     assert tuple(ns.CarryList.Flip(114, 117)) == (117, 114)
 
@@ -177,9 +178,22 @@ def test_window_builds_and_edits():
     r2.buy.scripts["OnEnterPressed"](r2.buy)
     assert ns.Carry.Item(16051)["buyMax"] == 8900 and r2.buy.text == "89s" and len(g.printed) == n + 1
     assert "can't read" in last(g)
+    # D-119: qty 0 is the hold state: accepted, the row says hold, the rule says hold; blank is 0 too
     r2.qty.text = "0"
     r2.qty.scripts["OnEnterPressed"](r2.qty)
-    assert ns.Carry.Item(16051)["qty"] == 1 and r2.qty.text == "1"
+    assert ns.Carry.Item(16051)["qty"] == 0 and r2.qty.text == "0" and "(hold)" in r2.name.text, r2.name.text
+    assert ns.Carry.Rule(ns.Carry.Item(16051), 114) == "≤ 89s hold → BW 95s", ns.Carry.Rule(ns.Carry.Item(16051), 114)
+    assert list(ns.CarryList.HaveLines(r2.r).values())[-1].startswith("qty 0 = hold: the buy key buys none")
+    assert 16051 not in [p.id for p in ns.Carry.Plays(114).values() if p.item.qtyCap and p.item.qtyCap > 0]
+    r2.qty.text = "3"
+    r2.qty.scripts["OnEnterPressed"](r2.qty)
+    assert ns.Carry.Item(16051)["qty"] == 3 and "(hold)" not in r2.name.text
+    r2.qty.text = ""
+    r2.qty.scripts["OnEnterPressed"](r2.qty)
+    assert ns.Carry.Item(16051)["qty"] == 0 and r2.qty.text == "0"
+    r2.qty.text = "1"
+    r2.qty.scripts["OnEnterPressed"](r2.qty)
+    assert ns.Carry.Item(16051)["qty"] == 1
     # blank buy limit clears it; blank ask is refused
     r2.buy.text = ""
     r2.buy.scripts["OnEnterPressed"](r2.buy)

@@ -45,13 +45,20 @@ function CarryList.ParseMoney(t)
   return total
 end
 
--- Quantity: a whole number 1..1,000,000.
+-- Quantity: a whole number 0..1,000,000 (D-119: 0 is the hold state: the buy key buys none and the mail hand-off
+-- never offers the line, MailHand.lua Scan).
 function CarryList.ParseQty(t)
   if type(t) ~= "string" then return nil end
   t = t:gsub("%s+", "")
   local n = t:match("^%d+$") and tonumber(t)
-  if not n or n < 1 or n > 1e6 then return nil end
+  if not n or n < 0 or n > 1e6 then return nil end
   return n
+end
+
+-- D-119: what a line's qty does, in words (qty means three things: the buy cap, the mail hand-off's test, the ×N).
+function CarryList.QtyText(q)
+  if (q or 0) <= 0 then return L["qty 0 = hold: the buy key buys none, the mail hand-off never offers it"] end
+  return format(L["qty %d: the buy key buys up to %d, less what was bought since the list was set (or is in these bags); the mail hand-off offers the line"], q, q)
 end
 
 -- copper -> compact edit-box text ("4g90s"); blank for nothing.
@@ -94,6 +101,7 @@ function CarryList.HaveLines(r)
   local out = {}
   if r.have then out[#out + 1] = ns.Stock.Text(r.have) end
   if r.held then out[#out + 1] = format(L["in this character's bags: %d"], r.held) end
+  out[#out + 1] = CarryList.QtyText(r.qty)
   return out
 end
 
@@ -187,7 +195,7 @@ local function MakeRow(parent, i)
   row.buy = MakeBox(row, 62, 290, "buyMax", CarryList.ParseMoney, true, L["buy limit"])
   row.ask = MakeBox(row, 62, 358, "ask", CarryList.ParseMoney, false, L["ask"])
   row.min = MakeBox(row, 62, 426, "min", CarryList.ParseMoney, true, L["min"])
-  row.qty = MakeBox(row, 34, 494, "qty", CarryList.ParseQty, false, L["qty"])
+  row.qty = MakeBox(row, 34, 494, "qty", CarryList.ParseQty, true, L["qty"]) -- blank = 0 = hold (D-119)
   row.have = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   row.have:SetPoint("LEFT", row, "LEFT", 532, 0)
   row.have:SetWidth(56)
@@ -236,7 +244,7 @@ function CarryList.Refresh()
       row.id, row.from, row.to = r.id, r.from, r.to
       local icon = ItemIcon(r.id)
       if icon then row.icon:SetTexture(icon) end
-      row.name:SetText(ItemName(r.id, r.name))
+      row.name:SetText(ItemName(r.id, r.name) .. ((r.qty or 0) <= 0 and ("|cffa0a0a0" .. L[" (hold)"] .. "|r") or ""))
       row.route:SetText(CarryList.RouteLabel(r.from, r.to))
       SetBox(row.buy, r.buyMax)
       SetBox(row.ask, r.ask)
@@ -275,7 +283,7 @@ end
 
 local function Build()
   local f = CreateFrame("Frame", "WuweiCarryListFrame", UIParent) -- named for /fstack; not an API surface
-  f:SetSize(WIDTH, TOP + 12 + ROWS * ROW_H + 34)
+  f:SetSize(WIDTH, TOP + 12 + ROWS * ROW_H + 50)
   f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   f:SetFrameStrata("HIGH")
   f:SetMovable(true)
@@ -316,7 +324,7 @@ local function Build()
   head(L["Buy ≤"], 290, 62)
   head(L["Ask"], 358, 62)
   head(L["Min"], 426, 62)
-  head(L["Qty"], 494, 34)
+  head(L["Qty"], 494, 34) -- D-119: 0 = hold, explained in the footer and on the Have hover
   head(L["Have"], 532, 56, "RIGHT")
   f.rows = {}
   for i = 1, ROWS do f.rows[i] = MakeRow(f, i) end
@@ -352,6 +360,11 @@ local function Build()
   f.idlabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   f.idlabel:SetPoint("LEFT", idbox, "RIGHT", 8, 0)
   f.idlabel:SetText(L["item id, Enter"])
+  f.hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -(y + 26))
+  f.hint:SetWidth(WIDTH - 16)
+  f.hint:SetJustifyH("LEFT")
+  f.hint:SetText(L["Qty: units the buy key buys (less what is already bought). 0 = hold: not bought, not mailed. Have: every bank alt's stock (hover)."])
   f:SetScript("OnShow", function() CarryList.Refresh() end)
   f:Hide()
   if UISpecialFrames then table.insert(UISpecialFrames, "WuweiCarryListFrame") end

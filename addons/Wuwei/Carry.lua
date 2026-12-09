@@ -249,7 +249,8 @@ function Carry.Rule(it, house)
   if house == (e.to or Carry.TO) then
     return format(L["post %s (min %s)"], Money(e.ask), Money(e.min))
   end
-  return format(L["≤ %s ×%d → %s %s"], Money(e.buyMax), e.qty or 1, Label(e.to or Carry.TO), Money(e.ask))
+  local q = e.qty or 1 -- D-119: qty 0 is a hold line (no buy, no hand-off), not "×0"
+  return format(L["≤ %s %s → %s %s"], Money(e.buyMax), q > 0 and ("×" .. q) or L["hold"], Label(e.to or Carry.TO), Money(e.ask))
 end
 
 function Carry.TooltipLine(id)

@@ -655,6 +655,8 @@ function Post.Update()
     end
     -- D-120: what Accept does (D-101 price key, D-115 override) is its own line under the verdict
     for i = #dec, 1, -1 do table.insert(lines, 1, dec[i]) end
+    local note = Carry.NoteLine(e) -- D-122: the line's note where you act on it, right under the verdict
+    if note then table.insert(lines, 1, note) end
     table.insert(lines, 1, head[2])
     table.insert(lines, 1, head[1])
   end

@@ -67,6 +67,30 @@ def test_hold_says_it_once():
     assert "Accept twice sets 7g 5s 89c" in txt, txt
 
 
+def test_note_line_in_the_box_and_the_banner():
+    rt, ns, g = pc.boot()
+    pc.at_blackwater(g)
+    rt.execute("ITEMS[7976] = { { 95000 } }")
+    itf = pc.sell_item(g, g.AuctionHouseFrame, 7976, price=0)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    lines = pc.box(g).split("\n")
+    assert lines[1].startswith("MATCH") and lines[2] == "note: wall 18g70s", lines   # under the verdict, where you act
+    assert "|cffa0a0a0note: wall 18g70s|r" in g.WuweiPostFrame.text.text
+    # the banner at the sell house shows it under the step
+    ns.Keys.Rebuild(); ns.Keys.Banner.Refresh()
+    while ns.Keys.state.queue[ns.Keys.state.idx].id != 7976:
+        pc.pk.press(g, "skip")
+    assert pc.pk.banner(g)[1].endswith("\nnote: wall 18g70s"), pc.pk.banner(g)
+    # escapes and control characters in the (foreign) note are blanked; an empty note is no line
+    e = rt.table_from({"note": "relist|cffff0000 8h\n"})
+    assert p_strip(ns.Carry.NoteLine(e)) == "note: relist cffff0000 8h", ns.Carry.NoteLine(e)
+    assert ns.Carry.NoteLine(rt.table_from({"note": "  "})) is None and ns.Carry.NoteLine(rt.table_from({})) is None
+
+
+def p_strip(s):
+    return pc.strip(s)
+
+
 def main():
     for k, t in list(globals().items()):
         if k.startswith("test_"):

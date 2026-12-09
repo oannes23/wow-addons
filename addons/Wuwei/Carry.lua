@@ -366,6 +366,14 @@ end
 
 local VERDICT_COLORS = { post = "ff40e060", match = "ffffd200", hold = "ffff5050", wait = "ffa0a0a0" }
 
+-- D-122: the line's note (the pipeline's or the owner's instruction: "relist 8h", "hold", "expired 12-02") as one
+-- grey line, or nil. Control characters and the escape bar are blanked (foreign data, D-062).
+function Carry.NoteLine(e)
+  local n = e and type(e.note) == "string" and e.note:gsub("[%c|]", " "):match("^%s*(.-)%s*$")
+  if not n or n == "" then return nil end
+  return "|cffa0a0a0" .. format(L["note: %s"], n) .. "|r"
+end
+
 -- Display lines for the post box.
 function Carry.Lines(e, v)
   local Money = ns.Plan.Money

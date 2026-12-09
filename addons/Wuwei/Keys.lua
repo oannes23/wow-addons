@@ -308,7 +308,8 @@ function Keys.BannerText()
   else -- purchasing
     step = L["Purchase sent; waiting for the server..."]
   end
-  return head, step .. " · " .. skip .. (S.note and ("\n" .. S.note) or "")
+  local note = S.note or (it.carry and ns.Carry.NoteLine(it.carry)) -- D-122: the carry line's note under the step
+  return head, step .. " · " .. skip .. (note and ("\n" .. note) or "")
 end
 
 local function BuildBanner()

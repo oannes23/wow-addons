@@ -109,7 +109,7 @@ def test_live_box_match_hold_and_set_piece():
     rt.execute("ITEMS[7976] = { { 95000, 2 } }")                       # one auction of 2 at 9g 50s each (P-028)
     itf = pc.sell_item(g, g.AuctionHouseFrame, 7976, price=0)
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    lines = pc.box(g).split("\n")
+    lines = [l for l in pc.box(g).split("\n") if not l.startswith("note:")]   # D-122's note line has its own test
     assert lines[1].startswith("MATCH · cheaper since the plan: cheapest 9g 50s (2 under the ask)"), lines
     assert lines[2] == "Accept sets 9g 50s · Skip: next play", lines
     assert lines[3].startswith("EV 2 Hours +") and "→ 24 Hours (p from 3.0 sold/day here, 0 ahead)" in lines[3], lines[3]
@@ -118,7 +118,7 @@ def test_live_box_match_hold_and_set_piece():
     # HOLD: under the min, with the cost of posting at the min anyway and the time to clear
     rt.execute("ITEMS[7976] = { { 60000, 3 } }")
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    lines = pc.box(g).split("\n")
+    lines = [l for l in pc.box(g).split("\n") if not l.startswith("note:")]   # D-122's note line has its own test
     assert lines[1] == "HOLD (under your min 6g 62s 95c): cheapest 6g, 3 units under it", lines
     assert lines[2] == "Accept twice sets 6g 62s 95c (your min) · Skip: next play", lines
     assert lines[3].startswith("If posted at 6g 62s 95c anyway: EV 2 Hours") and "3 ahead" in lines[3], lines[3]
@@ -128,7 +128,7 @@ def test_live_box_match_hold_and_set_piece():
     ns.Ledger.Add("buy", 7976, 1, 70000, "test", rt.eval("{ total = 70000 }"))
     g.blizzSet(itf, 10000)
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    lines = pc.box(g).split("\n")
+    lines = [l for l in pc.box(g).split("\n") if not l.startswith("note:")]   # D-122's note line has its own test
     assert lines[1].startswith("HOLD-SET (under cost: break-even 8g 23s 53c): keep it, a tithe candidate"), lines
     assert lines[2].startswith("Accept: writes nothing"), lines
     n = len(g.filledWith)

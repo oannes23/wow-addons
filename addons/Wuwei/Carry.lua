@@ -206,8 +206,9 @@ end
 
 local function Num(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
 
--- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost } with numbers checked, or nil.
--- cost (optional, D-118): the pipeline's cost per unit for stock the ledger has no buy for; absent in today's export.
+-- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost, setPiece } with numbers checked, or
+-- nil. cost (optional, D-118): the pipeline's cost per unit for stock the ledger has no buy for; setPiece (optional,
+-- D-120: `setPiece = 1`): never sold under cost. Neither is in today's export (requested, D-124).
 function Carry.Item(id, now)
   if not Carry.On(now) then return nil end
   for _, e in ipairs(Carry.Get().items) do
@@ -220,10 +221,22 @@ function Carry.Item(id, now)
       local m = Num(e.min) or (buyMax and ceil((buyMax + math.max(2000, 0.15 * buyMax)) / (1 - cut))) or 0
       local cost = Num(e.cost)
       return { id = id, from = from, to = to, cut = cut, buyMax = buyMax, qty = Num(e.qty) or 1, ask = ask,
-               min = min(m, ask), note = e.note, cost = cost and cost > 0 and cost or nil }
+               min = min(m, ask), note = e.note, cost = cost and cost > 0 and cost or nil,
+               setPiece = (e.setPiece == 1 or e.setPiece == true) or nil }
     end
   end
   return nil
+end
+
+-- D-120: a set piece is never sold under cost: the line's setPiece field, else the item's set id (the 16th return of
+-- C_Item.GetItemInfo, setID: number?; [TODO-INGAME] whether Forever fills it for Vanilla sets). Reads only.
+function Carry.SetPiece(e)
+  if not e then return false end
+  if e.setPiece then return true end
+  local CI = C_Item
+  if not (CI and CI.GetItemInfo) then return false end
+  local ok, setID = pcall(function() return select(16, CI.GetItemInfo(e.id)) end)
+  return ok and type(setID) == "number" and setID > 0 or false
 end
 
 -- Plays in list order, in the play shape Keys.lua uses: { id, item = { signal = "CARRY", mode, buyMax, qtyCap,
@@ -285,13 +298,25 @@ end
 -- hold also returns gate (rounded up to the step) and override = the price a confirmed override writes: the gate
 -- itself (your min or your break-even), never the plan ask; overrideWhy names which.
 Carry.FLOOR_SHARE = 0.8
+-- D-120: the cost behind break-even is the ledger basis, else the line's pipeline cost; a set piece (e.setPiece, set by
+-- the caller from Carry.SetPiece) also falls back to the buy limit, and its gate is break-even alone (min ignored:
+-- never under cost, a tithe candidate instead). hold = "min" | "cost" | "set" | "share" says which limit it broke;
+-- under = other sellers' units under the gate (live.rows). A set-piece HOLD has no override.
+local function UnitsUnder(live, price)
+  local n = 0
+  for _, r in ipairs(live and live.rows or {}) do if r.unit < price then n = n + (r.qty or 1) end end
+  return n
+end
+Carry.UnitsUnder = UnitsUnder
+
 function Carry.Verdict(e, live, basis)
   local cut = e.cut or Carry.CUT
-  local be = (basis and basis > 0) and ceil(basis / (1 - cut)) or 0
-  local gate = math.max(e.min or 0, be)
+  local c = (basis and basis > 0 and basis) or e.cost or (e.setPiece and e.buyMax) or nil
+  local be = c and ceil(c / (1 - cut)) or 0
+  local gate = e.setPiece and be > 0 and be or math.max(e.min or 0, be)
   local share = ceil(Carry.FLOOR_SHARE * e.ask)
   local fl = gate > 0 and gate or share
-  local cost = basis or e.buyMax or 0
+  local cost = basis or e.cost or e.buyMax or 0
   local Money = ns.Plan.Money
   local v = { floor = fl }
   if not (live and live.ready) then
@@ -301,16 +326,16 @@ function Carry.Verdict(e, live, basis)
   local low = live.lowest
   if not low then
     v.action, v.price = "post", e.ask
-    v.text = format(L["none listed: post at the plan ask %s"], Money(e.ask))
+    v.text = format(L["POST · none listed: post at the plan ask %s"], Money(e.ask))
   elseif low >= e.ask then
     v.action, v.price = "post", e.ask
-    v.text = format(L["cheapest other %s: post at the plan ask %s"], Money(low), Money(e.ask))
+    v.text = format(L["POST · cheapest other %s: post at the plan ask %s"], Money(low), Money(e.ask))
   else
     local step = live.step or 1
     local target = floor(low / step) * step -- D-115: match (a house without copper values lists whole silver anyway)
     if target >= fl then
       v.action, v.price = "match", target
-      v.text = format(L["cheaper since the plan: cheapest %s (%d under the ask) → match at %s"], Money(low),
+      v.text = format(L["MATCH · cheaper since the plan: cheapest %s (%d under the ask) → match at %s"], Money(low),
         live.below or 1, Money(target))
       if target < share then -- D-120: allowed (above your min and cost), but say how deep it is
         v.deep = true
@@ -319,11 +344,20 @@ function Carry.Verdict(e, live, basis)
       end
     else
       v.action = "hold"
-      v.text = format(L["cheapest %s is under your floor %s: HOLD (wait for it to sell, or carry back)"], Money(low),
-        Money(fl))
+      v.under = UnitsUnder(live, fl)
       local g = ceil(gate / step) * step
       v.gate = g
-      if g > 0 then v.override, v.overrideWhy = g, (be > (e.min or 0)) and "your break-even" or "your min" end
+      if e.setPiece and be > 0 then
+        v.hold = "set"
+        v.text = format(L["HOLD-SET (under cost: break-even %s): keep it, a tithe candidate · cheapest %s"], Money(be), Money(low))
+      else
+        v.hold = gate == 0 and "share" or (be > (e.min or 0) and "cost" or "min")
+        local why = (v.hold == "cost" and format(L["under your cost: break-even %s"], Money(be)))
+          or (v.hold == "min" and format(L["under your min %s"], Money(e.min)))
+          or format(L["under 80%% of the plan ask: %s"], Money(fl))
+        v.text = format(L["HOLD (%s): cheapest %s, %d units under it"], why, Money(low), v.under)
+        if g > 0 then v.override, v.overrideWhy = g, (v.hold == "cost") and "your break-even" or "your min" end
+      end
     end
   end
   if v.price then v.net = floor(v.price * (1 - cut) - cost + 0.5) end
@@ -365,10 +399,11 @@ end
 -- Live listings for the item in Blizzard's sell frame. f = the active sell frame, isCommodity, itemID, ask, loc = the
 -- frame's ItemLocation. Items: results under Carry.SellKey(loc) (falling back to the frame's `listDisplayedItemKey`
 -- when there is no loc); results that contain your own auction are skipped; `buyoutAmount` is per unit (P-028, D-121).
--- Commodities: units per result minus `numOwnerItems`. `below` counts other sellers' units under the ask.
+-- Commodities: units per result minus `numOwnerItems`. `below` counts other sellers' units under the ask; rows = every
+-- other seller's { unit, qty } (D-120: units ahead of a price, units under the gate).
 function Carry.Live(f, isCommodity, itemID, ask, loc)
   local AH = C_AuctionHouse
-  local lowest, below, any, first = nil, 0, false, nil
+  local lowest, below, any, first, rows = nil, 0, false, nil, {}
   local step = (AH.SupportsCopperValues and not AH.SupportsCopperValues()) and 100 or 1
   if isCommodity then
     local n = AH.GetNumCommoditySearchResults(itemID) or 0
@@ -379,12 +414,13 @@ function Carry.Live(f, isCommodity, itemID, ask, loc)
         if r.unitPrice and (not first or r.unitPrice < first) then first = r.unitPrice end
         local others = (r.quantity or 0) - (r.numOwnerItems or 0)
         if others > 0 and r.unitPrice and r.unitPrice > 0 then
+          rows[#rows + 1] = { unit = r.unitPrice, qty = others } -- D-120: depth for "units ahead" and "units under"
           if not lowest or r.unitPrice < lowest then lowest = r.unitPrice end
           if ask and r.unitPrice < ask then below = below + others end -- units, not price rows (D-121)
         end
       end
     end
-    return { lowest = lowest, below = below, first = first, step = step, ready = any or (AH.HasFullCommoditySearchResults
+    return { lowest = lowest, below = below, first = first, step = step, rows = rows, ready = any or (AH.HasFullCommoditySearchResults
       and AH.HasFullCommoditySearchResults(itemID)) or false }
   end
   local key = Carry.SellKey(loc)
@@ -403,12 +439,13 @@ function Carry.Live(f, isCommodity, itemID, ask, loc)
       local unit = r.buyoutAmount and r.buyoutAmount > 0 and r.buyoutAmount or nil
       if unit and (not first or unit < first) then first = unit end
       if unit and not r.containsOwnerItem then
+        rows[#rows + 1] = { unit = unit, qty = math.max(1, r.quantity or 1) }
         if not lowest or unit < lowest then lowest = unit end
         if ask and unit < ask then below = below + math.max(1, r.quantity or 1) end -- units, not listings
       end
     end
   end
-  return { lowest = lowest, below = below, first = first, step = step, n = n,
+  return { lowest = lowest, below = below, first = first, step = step, n = n, rows = rows,
     ready = any or (AH.HasFullItemSearchResults(key) and true) or false }
 end
 

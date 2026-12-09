@@ -267,10 +267,10 @@ def test_accept_sets_the_price():
     rt.execute("ITEMS[7976] = { { 90000 } }")
     itf = sell_item(g, ah, 7976, price=10000)                   # Blizzard's vendor-based default
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey); g.flushTimers()
-    assert len(g.filledWith) == 0 and "press Accept to set" in box(g), box(g)
+    assert len(g.filledWith) == 0 and "Accept sets 9g · Skip: next play" in box(g), box(g)
     g.Wuwei_Accept()
     assert list(g.filledWith.values()) == [90000] and itf.price == 90000, (list(g.filledWith.values()), itf.price)
-    assert " · set" in box(g), box(g)
+    assert "Accept: the price is already 9g; click Blizzard's Post" in box(g), box(g)
     itf.price = 85000; itf.UpdatePostState(itf); g.flushTimers()   # a typed price stays until the next press
     assert itf.price == 85000
     g.Wuwei_Accept()
@@ -280,7 +280,7 @@ def test_accept_sets_the_price():
     rt.execute("ITEMS[7976] = { { 60000 } }")
     g.blizzSet(itf, 60000)
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    assert "· Accept twice sets 6g 62s 95c" in box(g), box(g)
+    assert "Accept twice sets 6g 62s 95c (your min)" in box(g), box(g)
     n = len(g.filledWith); before = len(g.printed)
     g.Wuwei_Accept()
     assert len(g.filledWith) == n and itf.price == 60000
@@ -323,7 +323,7 @@ def test_accept_on_every_item_not_just_the_first():
         g.blizzSet(itf, {16051: 94100, 3357: 12000, 7976: 1870000}[item])   # Blizzard's UpdatePriceSelection
         g.Wuwei_Accept()
         assert itf.price == want, (item, itf.price, want)
-        assert " · set" in box(g), box(g)
+        assert "the price is already" in box(g), box(g)
 
 
 def test_live_item_results_are_per_unit_d121():

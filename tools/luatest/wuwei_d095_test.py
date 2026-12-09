@@ -159,7 +159,7 @@ def test_fill_uses_the_items_own_key():
     itf.UpdatePostState(itf)
     g.Wuwei_Accept()                                          # D-101: the key sets it
     assert itf.price == 7999, (itf.price, list(ns.Post.trace.values()))
-    assert " · set" in pc.box(g), pc.box(g)
+    assert "the price is already" in pc.box(g), pc.box(g)
     assert any("set: 11474 8000 -> 7999 ok" in t for t in ns.Post.trace.values()), list(ns.Post.trace.values())
     # During a pick the next item's listings aren't loaded yet: no judgement on the previous item's
     live = ns.Carry.Live(itf, False, 16051, 87000, g.mkLoc(16051))

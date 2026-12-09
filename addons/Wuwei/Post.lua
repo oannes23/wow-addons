@@ -77,7 +77,11 @@ local function DurationText(index, assumed)
   return label .. (assumed and " (assumed)" or "")
 end
 
+Post.DurationText = DurationText
+
 local RED, AMBER, GREY, WHITE, GREEN = "|cffff4040", "|cffffb000", "|cffa0a0a0", "|cffffffff", "|cff40e060"
+
+local function Signed(x) return (x >= 0 and "+" or "-") .. ns.Plan.Money(math.abs(Round(x))) end
 
 ----------------------------------------------------------------------------------------------------
 -- Paid -> profit -> deposit at risk (SPEC D-118). One block for every item in the sell frame, carry line or not.
@@ -128,8 +132,6 @@ function Post.Profit(p)
   return r
 end
 
-local function Signed(x) return (x >= 0 and "+" or "-") .. ns.Plan.Money(math.abs(Round(x))) end
-
 -- Pure: the block's lines. r = Post.Profit; c = { rate, rateAssumed, priceLabel, duration, durationAssumed,
 -- deposits, vendor }.
 function Post.ProfitLines(r, c)
@@ -176,6 +178,97 @@ function Post.ProfitLines(r, c)
     out[#out + 1] = AMBER .. format(r.profit and L["Duration: the %s deposit is %d%% of the profit if sold; %s risks %s. Your choice in Blizzard's dropdown."]
       or L["Duration: the %s deposit is %d%% of the net if sold; %s risks %s. Your choice in Blizzard's dropdown."],
       DurationText(c.duration), Round((r.share or 0) * 100), DurationText(r.advice), Money(d[r.advice])) .. "|r"
+  end
+  return out
+end
+
+----------------------------------------------------------------------------------------------------
+-- The post decision (SPEC D-120): the verdict in one word, what Accept and Skip do now, and the expected value of
+-- listing for 2, 8 or 24 hours.
+----------------------------------------------------------------------------------------------------
+Post.HOURS = { 2, 8, 24 }
+-- Without a sales rate: a labelled default chance of selling within 24 h (Appraiser's placeholder sell-through, 0.5),
+-- scaled to 2 and 8 h as 1 - (1 - p24)^(h/24). [INFER] shape.
+Post.P24_DEFAULT = 0.5
+Post.THIN_N = 5 -- fewer inferred sales than this behind the rate: "thin"
+
+-- P(at least k + 1 arrivals) for Poisson(lambda): the chance ours sells when k units are ahead of it. Pure.
+function Post.PSell(lambda, ahead)
+  if not (lambda and lambda > 0) then return 0 end
+  local term, cdf = math.exp(-lambda), 0
+  for i = 0, ahead or 0 do
+    if i > 0 then term = term * lambda / i end
+    cdf = cdf + term
+  end
+  return math.max(0, math.min(1, 1 - cdf))
+end
+
+-- Pure. o = { price (per unit), qty, rate, cost (per unit or nil), deposits = { [1..3] }, perDay (units sold per day at
+-- this house, or nil), ahead (other sellers' units strictly cheaper than price) }.
+-- EV_d = p_d x qty x (price x (1 - rate) - cost) - (1 - p_d) x deposit_d: the deposit is refunded on a sale and lost
+-- on an expiry. p_d: Poisson sales at perDay x h / 24 that must clear `ahead` first (newest post at a price sells
+-- first, so a match has none ahead at its price); without a rate, the default above (src = "default").
+-- Returns { [d] = { p, ev, dep }, best = d (ties to the shorter), src = "rate" | "default" } or nil without a price.
+function Post.EV(o)
+  if not (o and o.price and o.price > 0) then return nil end
+  local qty, rate = math.max(1, o.qty or 1), o.rate or 0
+  local gain = qty * (o.price * (1 - rate) - (o.cost or 0))
+  local r = { src = (o.perDay and o.perDay > 0) and "rate" or "default" }
+  local d = o.deposits or {}
+  for i, h in ipairs(Post.HOURS) do
+    local p
+    if r.src == "rate" then p = Post.PSell(o.perDay * h / 24, o.ahead or 0)
+    else p = 1 - (1 - Post.P24_DEFAULT) ^ (h / 24) end
+    local dep = d[i]
+    r[i] = { p = p, dep = dep, ev = p * gain - (1 - p) * (dep or 0), known = dep ~= nil }
+    if dep ~= nil and (not r.best or r[i].ev > r[r.best].ev) then r.best = i end
+  end
+  return r
+end
+
+-- Pure: the decision lines under the verdict. v = Carry.Verdict; ctx = { unit (box price), ev = Post.EV or nil,
+-- evPrice, duration, perDay, thin, ahead, sellQueue (Accept loads the next item), name of the HOLD price }.
+function Post.DecisionLines(v, ctx)
+  local Money, out = ns.Plan.Money, {}
+  local skip = ctx.sellQueue and L["Skip: hold it, load the next"] or L["Skip: next play"]
+  -- What Accept does now (D-101, D-115, D-120)
+  local key
+  if v.action == "wait" then key = L["Accept: listings still loading, press again"]
+  elseif v.action == "hold" and v.hold == "set" then key = L["Accept: writes nothing (a set piece under cost is never sold at a loss)"]
+  elseif v.action == "hold" and v.override then
+    key = ctx.unit == v.override and format(L["Accept: the price is already %s; click Blizzard's Post"], Money(v.override))
+      or format(L["Accept twice sets %s (%s)"], Money(v.override), L[v.overrideWhy] or v.overrideWhy)
+  elseif v.action == "hold" then key = L["Accept: writes nothing (no min or cost to post at)"]
+  elseif ctx.unit == v.price then key = format(L["Accept: the price is already %s; click Blizzard's Post"], Money(v.price))
+  else key = format(L["Accept sets %s"], Money(v.price)) end
+  out[#out + 1] = key .. " · " .. skip
+  -- Expected value per duration
+  local ev = ctx.ev
+  if ev and ev.best then
+    local parts = {}
+    for i = 1, 3 do
+      local x = ev[i]
+      if x and x.known then
+        parts[#parts + 1] = format("%s %s (p %s)", Post.DurationText(i), Signed(x.ev), (format("%.2f", x.p):gsub("^0", "")))
+      end
+    end
+    local src = ev.src == "rate" and format(L["p from %s sold/day here, %d ahead%s"], format("%.1f", ctx.perDay or 0),
+      ctx.ahead or 0, ctx.thin and L[", thin"] or "") or L["p: a default, no sales rate here"]
+    local head = v.action == "hold" and format(L["If posted at %s anyway: EV "], Money(ctx.evPrice or 0)) or L["EV "]
+    local best = ev[ev.best]
+    local col = best.ev > 0 and "|cff40e060" or "|cffff4040"
+    local line = col .. head .. table.concat(parts, " · ") .. format(L[" → %s"], Post.DurationText(ev.best)) .. "|r"
+      .. "|cffa0a0a0 (" .. src .. ")|r"
+    if ctx.duration and ctx.duration ~= ev.best and v.action ~= "hold" then
+      line = line .. "|cffffb000" .. format(L[" · you have %s selected"], Post.DurationText(ctx.duration)) .. "|r"
+    end
+    out[#out + 1] = line
+  end
+  -- HOLD: how long the cheaper units take to clear
+  if v.action == "hold" and (v.under or 0) > 0 then
+    local t = ctx.perDay and ctx.perDay > 0 and (v.under / ctx.perDay) * 86400 or nil
+    out[#out + 1] = "|cffa0a0a0" .. format(L["wait: %d units under it"], v.under)
+      .. (t and format(L["; ~%s to clear at %s/day"], ns.Plan.AgeText(t), format("%.1f", ctx.perDay)) or "") .. "|r"
   end
   return out
 end
@@ -340,6 +433,7 @@ local function Line(s)
   if ns.Role and not ns.Role.Trading() then return nil end -- D-081
   local e = Carry.Item(s.itemID)
   if e and e.to ~= s.house then return nil end -- D-079
+  if e and Carry.SetPiece(e) then e.setPiece = true end -- D-120: never under cost
   return e
 end
 
@@ -481,8 +575,7 @@ function Post.Update()
   c.durationAssumed = s.durationAssumed
   c.hours = ns.Markets and s.house and ns.Markets.PostHint(s.house, s.itemID) or nil
   local Carry = ns.Carry
-  local e = Carry and s.house and (not ns.Role or ns.Role.Trading()) and Carry.Item(s.itemID) -- D-081
-  if e and e.to ~= s.house then e = nil end -- listing mode only at the line's sell house (D-079)
+  local e = Carry and Line(s) -- D-081 trading character, D-079 the line's sell house, D-120 set pieces
   local live
   if Carry then -- the listings feed both the carry verdict and the price guard; a failed read must not hide the box
     local ok, r = pcall(Carry.Live, s.frame, s.isCommodity, s.itemID, e and e.ask or nil, s.loc)
@@ -508,6 +601,21 @@ function Post.Update()
   end
   -- D-122: on HOLD the box price under the floor is said once, on the verdict line, not as a second red line.
   if guard and not (floorHit and v.action == "hold") then c.warnings[#c.warnings + 1] = { code = "guard", text = guard } end
+  -- D-120: the decision lines (what Accept does, EV per duration, how long a HOLD's cheaper units take to clear)
+  local dec
+  if e and v then
+    local evPrice = (v.action == "hold" and v.hold ~= "set" and v.override) or v.price
+    local dp = ns.Prices and ns.Prices.Decode and ns.Prices.Decode(s.itemID)
+    local hd = dp and s.house and dp[s.house]
+    local perDay = hd and hd.perDay10 and hd.perDay10 > 0 and hd.perDay10 / 10 or nil
+    local ahead = evPrice and Carry.UnitsUnder(live, evPrice) or 0
+    local ev = evPrice and Post.EV({ price = evPrice, qty = c.qty, rate = c.rate, cost = c.profit.costUnit,
+      deposits = s.deposits, perDay = perDay, ahead = ahead })
+    if ev and ev.best then c.profit.advice = nil end -- the EV line's duration replaces D-118's shorter-duration hint
+    dec = Post.DecisionLines(v, { unit = s.unit, ev = ev, evPrice = evPrice, duration = s.duration, perDay = perDay,
+      thin = perDay and hd and (hd.n or 0) < Post.THIN_N, ahead = ahead,
+      sellQueue = ns.Keys and ns.Keys.SellSelect and ns.Keys.SellSelect() })
+  end
   local lines = Post.Lines(c)
   if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
     local sig = s.itemID .. v.action .. tostring(v.price)
@@ -521,12 +629,8 @@ function Post.Update()
       head[2] = head[2] .. format(floorHit and L[" · box %s: CHECK PRICE, under your floor"] or L[" · box %s"],
         ns.Plan.Money(s.unit))
     end
-    if v.action == "hold" and v.override then -- D-115: what the confirmed override would write
-      head[2] = head[2] .. format(L[" · Accept twice sets %s"], ns.Plan.Money(v.override))
-    end
-    if v.price then -- D-101: the Accept key sets it
-      head[#head] = head[#head] .. (s.unit == v.price and L[" · set"] or L[" · press Accept to set"])
-    end
+    -- D-120: what Accept does (D-101 price key, D-115 override) is its own line under the verdict
+    for i = #dec, 1, -1 do table.insert(lines, 1, dec[i]) end
     table.insert(lines, 1, head[2])
     table.insert(lines, 1, head[1])
   end

@@ -22,7 +22,8 @@ Keys.SEARCH_RETRY = 5 -- s: a search that never produced COMMODITY_SEARCH_RESULT
 
 -- phase: idle -> searching -> ready -> quoting -> quoted -> purchasing -> idle
 -- held: item id -> true, sell plays the player skipped with `[` this AH visit (D-117)
-local S = { queue = {}, idx = 1, phase = "idle", held = {} }
+-- stockOK: item id -> true, carry buys confirmed past the D-119 stock guard this AH visit
+local S = { queue = {}, idx = 1, phase = "idle", held = {}, stockOK = {} }
 Keys.state = S
 
 local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
@@ -81,6 +82,19 @@ local function Gate(p, house)
     end
   end
   return p, mode
+end
+
+-- D-119: the relist trap. A carry buy whose bank alts already hold at least the line's qty (bags, bank, mail, listed,
+-- returning, in transit: Stock.Have) is most likely a relist line written with qty = units in hand, not a buy. The
+-- first Accept says so and searches nothing; a second within Post.HOLD_CONFIRM s goes ahead (the HOLD override's
+-- gesture). Returns the stock and the line's qty when the guard applies, else nil.
+function Keys.StockGuard(play)
+  local it = play and play.item
+  local e = it and it.signal == "CARRY" and it.carry
+  if not (e and ns.Stock and (e.qty or 0) > 0) or S.stockOK[play.id] then return nil end
+  local h = ns.Stock.Have(play.id)
+  if h.total < e.qty then return nil end
+  return h, e.qty
 end
 
 -- D-087: the daily plan's BUY rows (strategy B, endgame accumulation) join the queue only with plan buys on
@@ -240,6 +254,9 @@ function Keys.BannerText()
   local count = held and format(L[" ×%d in bags"], held) or (it.qtyCap and (" ×" .. it.qtyCap) or "")
   local head = format("[%d/%d] %s %s%s · %s", S.idx, n, Plan.Colorize(it.signal, it.signal), ItemName(play.id),
     count, Plan.Rule(it, house)) .. (it.likelyHold and L[" (likely hold)"] or "")
+  if mode == "buy" and it.carry and ns.Stock then -- D-119: what the bank alts already hold, before buying more
+    head = head .. " · " .. ns.Stock.Text(ns.Stock.Have(play.id))
+  end
   if it.signal == "REPOST" then head = format("[%d/%d] %s %s · %s", S.idx, n, Plan.Colorize("REPOST", "REPOST"),
     ItemName(play.id), Plan.Rule(it, house)) end
   local skip = format(L["Skip: next (%d/%d)"], S.idx % n + 1, n)
@@ -264,6 +281,10 @@ function Keys.BannerText()
       Plan.Money(it.buyMax)) or L["Gear: click in Blizzard UI (keyboard buy supports commodities only)"]
   elseif not it.buyMax then
     step = L["No buy limit in the plan; nothing to accept"]
+  elseif S.phase == "idle" and Keys.StockGuard(play) then -- D-119
+    local h, q = Keys.StockGuard(play)
+    step = "|cffffb000" .. format(L["Already have %d ≥ qty %d: a relist, not a buy? Accept twice searches anyway"],
+      h.total, q) .. "|r"
   elseif S.phase == "idle" then
     step = L["Accept: search"]
   elseif S.phase == "searching" then
@@ -623,6 +644,18 @@ local function AcceptImpl()
   if Keys.Mode(play, S.house) == "sell" then return OpenSell(play) end
   if not it.buyMax then Say(L["No buy limit in the plan; nothing to accept"]) return end
   if S.phase == "idle" then
+    local h, q = Keys.StockGuard(play) -- D-119: the relist trap; a confirming second press buys anyway
+    if h then
+      local now = GetTime()
+      if S.guardKey == play.id and now - (S.guardAt or 0) <= ns.Post.HOLD_CONFIRM then
+        S.stockOK[play.id], S.guardKey = true, nil
+      else
+        S.guardKey, S.guardAt = play.id, now
+        Say(format(L["%s: you already have %d, the line's qty is %d (%s). A relist, not a buy? Press Accept again within %ds to search anyway; Skip moves on."],
+          ItemName(play.id), h.total, q, ns.Stock.Text(h), ns.Post.HOLD_CONFIRM))
+        return
+      end
+    end
     if IsCommodity(play.id) == false then
       -- Gear (item endpoint): Accept opens Blizzard's buy list for it (a search, not a purchase: D-073); you click
       -- Buyout on a listing at or under the limit. Each further press searches again.
@@ -898,6 +931,7 @@ local H = {}
 function H.AUCTION_HOUSE_SHOW()
   if ns.Repost then ns.Repost.ResetSkipped() end
   S.held, S.offList = {}, nil -- D-117: holds last one AH visit
+  S.stockOK, S.guardKey = {}, nil -- D-119: a confirmed buy past the stock guard lasts one visit too
   if Keys.SellSelect() then S.queue, S.idx = {}, 1 end -- D-117: a new visit starts at the top of the sell queue
   local AH = C_AuctionHouse
   -- D-090's live check needs the owned list. The ledger already queries it at AUCTION_HOUSE_SHOW; a second query made
@@ -929,6 +963,7 @@ end
 function H.AUCTION_HOUSE_CLOSED()
   ns.SnipeLog.Close() -- D-092
   S.held, S.offList = {}, nil -- D-117
+  S.stockOK, S.guardKey = {}, nil -- D-119
   Keys.Reset()
   Keys.SnipeReset()
   S.gear = nil

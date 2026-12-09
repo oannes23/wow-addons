@@ -1,5 +1,6 @@
 -- Carry list window (SPEC D-082): review and hand-edit the smuggle plan in game, anywhere (not only at the AH).
--- One row per line in plan order: item, route, buy <=, ask, min, qty, held in bags, remove. Edits go through
+-- One row per line in plan order: item, route, buy <=, ask, min, qty, have (D-119: account-wide stock, the parts on
+-- hover), remove. Edits go through
 -- Carry.Edit/Remove/Add into the WuweiDB.carryEdits overlay (Carry.lua); Data/Carry.lua is never rewritten. No AH
 -- action here: it reads bag counts and writes only Wuwei's own saved variables.
 local _, ns = ...
@@ -73,16 +74,26 @@ local function Held(id)
   return ok and type(n) == "number" and n or nil
 end
 
--- Rows in plan order, no frames: { id, name, from, to, buyMax, ask, min, qty, held, note }.
+-- Rows in plan order, no frames: { id, name, from, to, buyMax, ask, min, qty, held (this character's bags), note,
+-- have (Stock.Have, D-119) }.
 function CarryList.Rows()
   local c, out = ns.Carry.Get(), {}
   for _, e in ipairs(c and c.items or {}) do
     if type(e) == "table" and type(e.id) == "number" then
       out[#out + 1] = { id = e.id, name = C_Item.GetItemNameByID(e.id), from = tonumber(e.from) or ns.Carry.FROM,
         to = tonumber(e.to) or ns.Carry.TO, buyMax = tonumber(e.buyMax), ask = tonumber(e.ask), min = tonumber(e.min),
-        qty = tonumber(e.qty) or 1, held = Held(e.id), note = e.note }
+        qty = tonumber(e.qty) or 1, held = Held(e.id), note = e.note, have = ns.Stock and ns.Stock.Have(e.id) or nil }
     end
   end
+  return out
+end
+
+-- D-119: the hover lines for a row's Have column. Pure.
+function CarryList.HaveLines(r)
+  if type(r) ~= "table" then return {} end
+  local out = {}
+  if r.have then out[#out + 1] = ns.Stock.Text(r.have) end
+  if r.held then out[#out + 1] = format(L["in this character's bags: %d"], r.held) end
   return out
 end
 
@@ -177,10 +188,23 @@ local function MakeRow(parent, i)
   row.ask = MakeBox(row, 62, 358, "ask", CarryList.ParseMoney, false, L["ask"])
   row.min = MakeBox(row, 62, 426, "min", CarryList.ParseMoney, true, L["min"])
   row.qty = MakeBox(row, 34, 494, "qty", CarryList.ParseQty, false, L["qty"])
-  row.held = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  row.held:SetPoint("LEFT", row, "LEFT", 540, 0)
-  row.held:SetWidth(40)
-  row.held:SetJustifyH("RIGHT")
+  row.have = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  row.have:SetPoint("LEFT", row, "LEFT", 532, 0)
+  row.have:SetWidth(56)
+  row.have:SetJustifyH("RIGHT")
+  -- D-119: the parts of "have" on hover (bags, bank, mail, listed, returning, transit, and how old the snapshots are)
+  row.haveHit = CreateFrame("Frame", nil, row)
+  row.haveHit:SetSize(56, ROW_H)
+  row.haveHit:SetPoint("LEFT", row, "LEFT", 532, 0)
+  row.haveHit:EnableMouse(true)
+  row.haveHit:SetScript("OnEnter", function(self)
+    local tip = GameTooltip
+    if not (tip and row.id) then return end
+    tip:SetOwner(self, "ANCHOR_RIGHT")
+    for _, l in ipairs(CarryList.HaveLines(row.r)) do tip:AddLine(l, 1, 1, 1, true) end
+    tip:Show()
+  end)
+  row.haveHit:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
   row.remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
   row.remove:SetSize(24, ROW_H - 4)
   row.remove:SetPoint("RIGHT", row, "RIGHT", 0, 0)
@@ -219,7 +243,8 @@ function CarryList.Refresh()
       SetBox(row.min, r.min)
       row.qty.shown = tostring(r.qty)
       row.qty:SetText(row.qty.shown)
-      row.held:SetText(r.held and tostring(r.held) or "?")
+      row.r = r
+      row.have:SetText(r.have and ns.Stock.Text(r.have, true):gsub("^have ", "") or (r.held and tostring(r.held) or "?"))
       row:Show()
     end
   end
@@ -292,7 +317,7 @@ local function Build()
   head(L["Ask"], 358, 62)
   head(L["Min"], 426, 62)
   head(L["Qty"], 494, 34)
-  head(L["Held"], 540, 40, "RIGHT")
+  head(L["Have"], 532, 56, "RIGHT")
   f.rows = {}
   for i = 1, ROWS do f.rows[i] = MakeRow(f, i) end
   f.count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")

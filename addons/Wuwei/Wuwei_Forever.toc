@@ -42,6 +42,7 @@ Shop.lua
 Vendor.lua
 MerchantLog.lua
 Inventory.lua
+Stock.lua
 Panel.lua
 Suggest.lua
 Steals.lua

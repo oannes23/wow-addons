@@ -159,7 +159,8 @@ def test_window_builds_and_edits():
     assert r1.id == 7976 and r1.shown and r4.shown is False
     assert r1.route.label == "Horde → BW" and r3.route.label == "BW → Horde"
     assert r1.buy.text == "4g90s" and r1.ask.text == "9g88s" and r1.min.text == "6g62s95c" and r1.qty.text == "2"
-    assert r1.held.text == "4" and r2.held.text == "0"
+    assert r1.have.text == "4" and r2.have.text == "0"                         # D-119: account-wide (solo: these bags)
+    assert ns.CarryList.HaveLines(r1.r)[1] == "have 4 (bags 4)", list(ns.CarryList.HaveLines(r1.r).values())
     assert r2.min.text == ""
     # flip the route
     r1.route.scripts["OnClick"](r1.route)

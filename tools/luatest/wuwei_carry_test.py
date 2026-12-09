@@ -168,9 +168,9 @@ def test_carry_commodity_buy_uses_the_guard():
 
 def test_tooltip_line():
     rt, ns, g = boot()
-    assert strip(ns.Tooltip.Line(7976)) == "Wuwei: CARRY ≤ 4g 90s ×2 → BW 9g 88s · wall 18g70s · 1h"
+    assert strip(ns.Tooltip.Line(7976)) == "Wuwei: CARRY ≤ 4g 90s ×2 → BW 9g 88s · wall 18g70s · have 0 · 1h"
     at_blackwater(g)
-    assert strip(ns.Tooltip.Line(7976)) == "Wuwei: CARRY → BW 9g 88s (min 6g 62s 95c) · wall 18g70s · 1h"
+    assert strip(ns.Tooltip.Line(7976)) == "Wuwei: CARRY → BW 9g 88s (min 6g 62s 95c) · wall 18g70s · have 0 · 1h"
     assert strip(ns.Tooltip.Line(999)).startswith("Wuwei: CARRY → BW 50s (min 0c)")
 
 

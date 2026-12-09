@@ -259,8 +259,9 @@ function Carry.TooltipLine(id)
   local rule = (e.buyMax and house == e.from) and Carry.Rule(e, house)
     or format(L["→ %s %s (min %s)"], Label(e.to), ns.Plan.Money(e.ask), ns.Plan.Money(e.min))
   local age = Carry.Age()
+  local have = ns.Stock and ns.Stock.Text(ns.Stock.Have(id), true) -- D-119: account-wide, "have 4" / "have 4*"
   return "Wuwei: " .. ns.Plan.Colorize("CARRY", "CARRY") .. " " .. rule .. (e.note and (" · " .. e.note) or "")
-    .. " · " .. ns.Plan.AgeText(age)
+    .. (have and (" · " .. have) or "") .. " · " .. ns.Plan.AgeText(age)
 end
 
 ----------------------------------------------------------------------------------------------------

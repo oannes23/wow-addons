@@ -87,6 +87,30 @@ def test_note_line_in_the_box_and_the_banner():
     assert ns.Carry.NoteLine(rt.table_from({"note": "  "})) is None and ns.Carry.NoteLine(rt.table_from({})) is None
 
 
+def test_stale_list_is_not_ignored_silently():
+    rt, ns, g = pc.boot()
+    pc.at_blackwater(g)
+    g.server = g.server + 40 * 3600                                # the list (generated 06:00) is now 41h old ("1d")
+    assert ns.Carry.Item(7976) is None and ns.Carry.Stale() is not None
+    rt.execute("ITEMS[7976] = { { 95000 } }")
+    itf = pc.sell_item(g, g.AuctionHouseFrame, 7976, price=0)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    lines = pc.box(g).split("\n")
+    assert lines[0] == "carry list 1d old: ignored (re-export it, or edit a line in /wuwei list) · its ask was 9g 88s", lines
+    assert "CARRY plan" not in pc.box(g)
+    # an item that isn't on the list, or that sells elsewhere: no line
+    itf2 = pc.sell_item(g, g.AuctionHouseFrame, 4338, price=777)
+    assert "carry list" not in pc.box(g)
+    # the banner says why the carry plays are missing
+    ns.Keys.Rebuild(); ns.Keys.Banner.Refresh()
+    head, step = pc.pk.banner(g)
+    assert "carry list 1d old: ignored" in step, (head, step)
+    # switched off by hand: no warning (Carry.Stale is only about age)
+    g.WuweiDB.carry = False
+    itf.UpdatePostState(itf)
+    assert ns.Carry.Stale() is None
+
+
 def p_strip(s):
     return pc.strip(s)
 

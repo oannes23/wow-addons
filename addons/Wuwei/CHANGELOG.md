@@ -15,6 +15,7 @@
 - **Set pieces are never sold under cost** (SPEC D-120). An item that belongs to an item set (or a carry line marked as a set piece by the pipeline) under its break-even shows `HOLD-SET ... keep it, a tithe candidate`, and Accept writes nothing, not even on a second press. Its own floor is your cost, not the min.
 - **The post box says what the item would bring elsewhere** (SPEC D-120). A grey line above `Paid`: `elsewhere: Horde ~8g 10s net · vendor 35s (per unit)` (the other house's sale price after its cut and one expired 24-hour deposit, disenchanting, the vendor). On a HOLD it reads `carry back: ...`. It is never subtracted from the profit.
 - **The carry line's note shows where you act** (SPEC D-122). A note such as "relist 8h" or "hold" appears as a grey `note: ...` line under the post box's verdict and under the keys banner's step, not only in the tooltip.
+- **A carry list too old to use is no longer ignored silently** (SPEC D-122). Past 36 hours the list is switched off for safety; the post box now says `carry list 1d old: ignored (re-export it, or edit a line in /wuwei list)` with the old ask for reference, and the keys banner gives the same reason.
 - **Fix: the Suggested list no longer covers the post box or the keys banner** (SPEC D-116). It goes under the post box while you are posting, above the banner, or beside the panel, and moves when the post box appears or goes away.
 
 ## 0.25.0 (unreleased)

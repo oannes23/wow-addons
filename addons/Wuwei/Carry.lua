@@ -204,7 +204,34 @@ function Carry.On(now)
   return age ~= nil and age <= Carry.STALE
 end
 
+-- D-122 (B8): the list's age when it is switched on but too old to use (Carry.On is false for that reason), else nil.
+function Carry.Stale(now)
+  if ns.db and ns.db.carry == false then return nil end
+  local age = Carry.Age(now)
+  return age and age > Carry.STALE and age or nil
+end
+
 local function Num(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
+
+-- D-122 (B8): the stale list's line for an item that would sell at `house`: { ask, to }, or nil. For reference only:
+-- nothing acts on it.
+function Carry.StaleLine(id, house, now)
+  if not Carry.Stale(now) then return nil end
+  for _, e in ipairs(Carry.Get().items) do
+    if type(e) == "table" and e.id == id then
+      local ask, to = Num(e.ask), Num(e.to) or Carry.TO
+      if ask and ask > 0 and (not house or to == house) then return { ask = ask, to = to } end
+      return nil
+    end
+  end
+  return nil
+end
+
+-- "carry list 40h old: ignored (...)": the reason the post box and the banner have no carry advice.
+function Carry.StaleText(now)
+  local age = Carry.Stale(now)
+  return age and format(L["carry list %s old: ignored (re-export it, or edit a line in /wuwei list)"], ns.Plan.AgeText(age)) or nil
+end
 
 -- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost, setPiece } with numbers checked, or
 -- nil. cost (optional, D-118): the pipeline's cost per unit for stock the ledger has no buy for; setPiece (optional,

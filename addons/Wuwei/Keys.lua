@@ -244,7 +244,8 @@ function Keys.BannerText()
     if ns.Role and not ns.Role.Trading() then
       return L["Wuwei keys: trading runs on the bank alt."], L["Snipe key works here (/wuwei snipe <item>)."]
     end
-    return L["Wuwei keys: no actionable plays for this house."], ""
+    local stale = ns.Carry and ns.Carry.StaleText() -- D-122 (B8): say why the carry plays are missing
+    return L["Wuwei keys: no actionable plays for this house."], stale and ("|cffffb000" .. stale .. "|r") or ""
   end
   local it, house = play.item, S.house
   local mode = Keys.Mode(play, house)
@@ -309,6 +310,7 @@ function Keys.BannerText()
     step = L["Purchase sent; waiting for the server..."]
   end
   local note = S.note or (it.carry and ns.Carry.NoteLine(it.carry)) -- D-122: the carry line's note under the step
+  if not note and ns.Carry and ns.Carry.Stale() then note = "|cffffb000" .. ns.Carry.StaleText() .. "|r" end -- B8
   return head, step .. " · " .. skip .. (note and ("\n" .. note) or "")
 end
 

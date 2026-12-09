@@ -641,6 +641,11 @@ function Post.Update()
   end
   c.elsewhere = Post.Elsewhere(s.itemID, s.house, s.vendor, v and v.action == "hold")
   local lines = Post.Lines(c)
+  -- D-122 (B8): a carry list too old to use is no longer ignored silently: say so, with the old ask for reference
+  local stale = not e and Carry and (not ns.Role or ns.Role.Trading()) and Carry.StaleLine(s.itemID, s.house)
+  if stale then
+    table.insert(lines, 1, AMBER .. Carry.StaleText() .. "|r" .. GREY .. format(L[" · its ask was %s"], ns.Plan.Money(stale.ask)) .. "|r")
+  end
   if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
     local sig = s.itemID .. v.action .. tostring(v.price)
     if sig ~= Post.lastVerdict then -- trace each change of verdict, not every price-box keystroke

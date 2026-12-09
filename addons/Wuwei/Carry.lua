@@ -277,17 +277,20 @@ end
 --          owner's rule is to match the cheapest other listing, never to undercut it by 1c; at the same price the newer
 --          post sells first, reference/auction-house.md).
 --   hold:  their price would break the floor → don't post; wait for the cheap one to sell or carry it back.
--- floor = max(entry min, break-even on the cost basis after the cut, FLOOR_SHARE x ask): playbook §G never starts a
--- post 20 %+ under the market, and the ask is that market as the plan saw it.
--- hold also returns gate = max(entry min, break-even), the owner's own limits without the 80 % term, and override =
--- the price a confirmed override writes (D-115): the cheapest listing's price if it keeps the gate (the match the
--- 80 % term refused), else the gate itself, rounded up to the step; overrideWhy names which. Never the plan ask.
+-- floor = gate = max(entry min, break-even on the cost basis after the cut): the owner's own limits (D-120 amends
+-- D-115). The old third term, FLOOR_SHARE x ask, made HOLD fire in the band between the min and 80 % of the ask,
+-- exactly where "someone undercut us" lands, and D-115's override then wrote that same match on a second press: a
+-- press, not protection. It now only marks a match that deep (deep = true, an amber note); it still gates a line with
+-- no min and no cost basis (gate 0), where nothing else would stop a match at any price.
+-- hold also returns gate (rounded up to the step) and override = the price a confirmed override writes: the gate
+-- itself (your min or your break-even), never the plan ask; overrideWhy names which.
 Carry.FLOOR_SHARE = 0.8
 function Carry.Verdict(e, live, basis)
   local cut = e.cut or Carry.CUT
   local be = (basis and basis > 0) and ceil(basis / (1 - cut)) or 0
   local gate = math.max(e.min or 0, be)
-  local fl = math.max(gate, ceil(Carry.FLOOR_SHARE * e.ask))
+  local share = ceil(Carry.FLOOR_SHARE * e.ask)
+  local fl = gate > 0 and gate or share
   local cost = basis or e.buyMax or 0
   local Money = ns.Plan.Money
   local v = { floor = fl }
@@ -309,16 +312,18 @@ function Carry.Verdict(e, live, basis)
       v.action, v.price = "match", target
       v.text = format(L["cheaper since the plan: cheapest %s (%d under the ask) → match at %s"], Money(low),
         live.below or 1, Money(target))
+      if target < share then -- D-120: allowed (above your min and cost), but say how deep it is
+        v.deep = true
+        v.text = v.text .. "|cffffb000" .. format(L[" · deep cut: %d%% under the plan ask"],
+          floor((1 - target / e.ask) * 100 + 0.5)) .. "|r"
+      end
     else
       v.action = "hold"
       v.text = format(L["cheapest %s is under your floor %s: HOLD (wait for it to sell, or carry back)"], Money(low),
         Money(fl))
       local g = ceil(gate / step) * step
       v.gate = g
-      if g > 0 then
-        if target >= g then v.override, v.overrideWhy = target, "the cheapest listing, above your min and cost"
-        else v.override, v.overrideWhy = g, (be > (e.min or 0)) and "your break-even" or "your min" end
-      end
+      if g > 0 then v.override, v.overrideWhy = g, (be > (e.min or 0)) and "your break-even" or "your min" end
     end
   end
   if v.price then v.net = floor(v.price * (1 - cut) - cost + 0.5) end

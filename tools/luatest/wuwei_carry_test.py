@@ -193,11 +193,21 @@ def test_verdict_rules():
     # D-115: match the cheapest other listing, never 1c under it
     assert (v.action, v.price) == ("match", 95000) and "2 under the ask" in strip(v.text)
     assert "→ match at 9g 50s" in strip(v.text), strip(v.text)
-    # The floor is max(min, break-even on the basis, 80 % of the ask): 79040 here.
+    # D-120: the floor is max(min, break-even on the basis): 6g 62s 95c here. 80 % of the ask (79040) no longer gates;
+    # a match under it is marked deep.
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 79040})
-    assert (v.action, v.price) == ("match", 79040)                  # matching at the floor is allowed
+    assert (v.action, v.price, v.deep) == ("match", 79040, None), (v.action, v.deep)
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 79039})
+    assert (v.action, v.price, v.deep, v.floor) == ("match", 79039, True, 66295)
+    assert strip(v.text).endswith("· deep cut: 20% under the plan ask"), strip(v.text)
+    v = verdict(rt, ns, 7976, {"ready": True, "lowest": 66295})
+    assert (v.action, v.price) == ("match", 66295)                  # matching at the floor is allowed
+    v = verdict(rt, ns, 7976, {"ready": True, "lowest": 66294})
     assert v.action == "hold" and v.price is None and "HOLD" in strip(v.text), strip(v.text)
+    assert (v.override, v.overrideWhy) == (66295, "your min")
+    # A line with no min and no cost (sell side only): 80 % of the ask still gates, nothing else would.
+    v = verdict(rt, ns, 999, {"ready": True, "lowest": 3999})
+    assert v.action == "hold" and v.floor == 4000 and v.override is None, (v.action, v.floor)
     # A real cost basis above the plan's buy limit lifts the floor to break-even after the cut.
     v = verdict(rt, ns, 7976, {"ready": True, "lowest": 85000}, 80000)
     assert v.action == "hold" and v.floor == 94118, v.floor
@@ -233,7 +243,7 @@ def test_post_box_listing_mode():
     ah = g.AuctionHouseFrame
     itf = sell_item(g, ah, 7976)
     txt = box(g)
-    assert txt.startswith("CARRY plan: ask 9g 88s · floor 7g 90s 40c · bought ≤ 4g 90s\nwaiting for the listings"), txt
+    assert txt.startswith("CARRY plan: ask 9g 88s · floor 6g 62s 95c · bought ≤ 4g 90s\nwaiting for the listings"), txt
     rt.execute("ITEMS[7976] = { { 1870000 }, { 95000, 1, true } }")  # someone's wall at 187g; our own 9g50s skipped
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
     assert "cheapest other 187g: post at the plan ask 9g 88s · net +3g 49s 80c/u" in box(g), box(g)
@@ -277,13 +287,11 @@ def test_accept_sets_the_price():
     assert "set 6g 62s 95c (your min) anyway" in pk.out_since(g, before), pk.out_since(g, before)
     g.Wuwei_Accept()
     assert itf.price == 66295 and len(g.filledWith) == n + 1, itf.price
-    # Above the min but under the 80 % floor (7g 90s 40c): the override matches the cheapest listing.
+    # Above the min but under 80 % of the ask (7g 90s 40c): D-120, a match (marked deep) on the first press.
     rt.execute("ITEMS[7976] = { { 70000 } }")
     g.blizzSet(itf, 10000)
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    before = len(g.printed)
-    g.Wuwei_Accept()
-    assert "set 7g (the cheapest listing, above your min and cost) anyway" in pk.out_since(g, before)
+    assert "deep cut: 29% under the plan ask" in box(g), box(g)
     g.Wuwei_Accept()
     assert itf.price == 70000 and 98800 not in list(g.filledWith.values())
     # Not on the carry list: the box is left alone.

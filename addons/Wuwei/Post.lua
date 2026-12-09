@@ -392,7 +392,8 @@ function Post.KeyPress()
     return true
   elseif v.action == "hold" then
     -- D-115: the override posts at the lowest price the owner allows, never the plan ask (the ask parks the deposit
-    -- behind every cheaper listing): the cheapest listing's price if it keeps your min and break-even, else the gate.
+    -- behind every cheaper listing): the gate, your min or your break-even (D-120: a cheapest listing that keeps both
+    -- is a match, not a HOLD).
     local now, key = GetTime and GetTime() or 0, s.itemID .. ":" .. tostring(s.slotKey)
     if not v.override then
       Say(format(L["%s: %s"], name, v.text))

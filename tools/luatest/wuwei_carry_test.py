@@ -265,15 +265,27 @@ def test_accept_sets_the_price():
     assert itf.price == 85000
     g.Wuwei_Accept()
     assert itf.price == 90000                                   # D-115: matched, not 1c under
-    # HOLD: the first press explains and writes nothing; a second press sets the plan ask anyway.
-    rt.execute("ITEMS[7976] = { { 70000 } }")
-    g.blizzSet(itf, 70000)
+    # HOLD: the first press explains and writes nothing; a second press sets the override (D-115), never the plan ask.
+    # Under the min (6g 62s 95c): the override is the min itself.
+    rt.execute("ITEMS[7976] = { { 60000 } }")
+    g.blizzSet(itf, 60000)
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
-    n = len(g.filledWith)
+    assert "· Accept twice sets 6g 62s 95c" in box(g), box(g)
+    n = len(g.filledWith); before = len(g.printed)
     g.Wuwei_Accept()
-    assert len(g.filledWith) == n and itf.price == 70000
+    assert len(g.filledWith) == n and itf.price == 60000
+    assert "set 6g 62s 95c (your min) anyway" in pk.out_since(g, before), pk.out_since(g, before)
     g.Wuwei_Accept()
-    assert itf.price == 98800 and len(g.filledWith) == n + 1
+    assert itf.price == 66295 and len(g.filledWith) == n + 1, itf.price
+    # Above the min but under the 80 % floor (7g 90s 40c): the override matches the cheapest listing.
+    rt.execute("ITEMS[7976] = { { 70000 } }")
+    g.blizzSet(itf, 10000)
+    g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
+    before = len(g.printed)
+    g.Wuwei_Accept()
+    assert "set 7g (the cheapest listing, above your min and cost) anyway" in pk.out_since(g, before)
+    g.Wuwei_Accept()
+    assert itf.price == 70000 and 98800 not in list(g.filledWith.values())
     # Not on the carry list: the box is left alone.
     rt.execute("ITEMS[4338] = { { 900 } }")
     pick(g, itf, 4338); g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)

@@ -92,7 +92,7 @@ def test_fees_and_post_helper():
     rt, ns, g, ah = boot2()
     Post = ns.Post
     assert Post.Cut(114)[0] == 0.05 and Post.Cut(111)[0] == 0.05 and Post.Cut(117)[0] == 0.15
-    assert tuple(Post.Cut(117))[1] is True                          # labelled assumed
+    assert tuple(Post.Cut(117))[1] is False and tuple(Post.Cut(114))[1] is True   # D-122: only the faction rate is assumed
     # Compute: cut and net (pure)
     c = Post.Compute(rt.eval("{ itemID = 4338, qty = 10, unit = 1000, deposit = 700, house = 114 }"))
     assert (c.total, c.cut, c.net, c.netUnit) == (10000, 500, 9500, 950), (c.total, c.cut, c.net)

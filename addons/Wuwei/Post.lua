@@ -12,13 +12,15 @@ local format, floor, ipairs = string.format, math.floor, ipairs
 local Post = {}
 ns.Post = Post
 
--- AH cut. Blackwater 15% confirmed by a sale invoice (2026-11-15); faction 5% assumed (Classic). [TODO-INGAME: faction]
+-- AH cut. Blackwater 15% confirmed by sale invoices (first 2026-11-15, hundreds since); faction 5% assumed (Classic).
+-- [TODO-INGAME: faction]
 Post.CUT_FACTION = 0.05
 Post.CUT_BLACKWATER = 0.15
 
--- Returns rate, assumed(bool). An unknown house falls back to the faction rate.
+-- Returns rate, assumed(bool): only the faction rate is still assumed (D-122). An unknown house falls back to it.
 function Post.Cut(house)
-  return (house == ns.Plan.BLACKWATER) and Post.CUT_BLACKWATER or Post.CUT_FACTION, true
+  if house == ns.Plan.BLACKWATER then return Post.CUT_BLACKWATER, false end
+  return Post.CUT_FACTION, true
 end
 
 -- Deposit per hour as a share of the vendor sell price: faction 2.5 %, Blackwater 12.5 % (P-014, [INGAME]). Used by the
@@ -77,13 +79,15 @@ end
 
 local RED = "|cffff4040"
 
--- Pure: display lines for a Compute result.
+-- Pure: display lines for a Compute result. c.carry (set by Post.Update) = the item's carry line at this house: it is
+-- then the single source of the price rule (D-122), so the daily plan's line and floor are left out.
 function Post.Lines(c)
   local Plan = ns.Plan
   local Money = Plan.Money
   local lines = {}
   local it = c.planItem
-  if it then
+  if c.carry then -- D-122: the carry lines (head and verdict) go above; no second, different floor from the daily plan
+  elseif it then
     local rule = Plan.Rule(it, c.house)
     local floor_ = it.sellMin and not rule:find(Money(it.sellMin), 1, true) and (" · plan floor " .. Money(it.sellMin)) or ""
     lines[#lines + 1] = Plan.Colorize(it.signal, Plan.Label(it.signal) .. (rule ~= "" and (" " .. rule) or "")) .. floor_
@@ -93,8 +97,10 @@ function Post.Lines(c)
   lines[#lines + 1] = format(L["deposit %s · duration %s"], c.deposit and Money(c.deposit) or "?",
     DurationText(c.duration, c.durationAssumed))
   if c.price then
-    lines[#lines + 1] = format(L["price %s x%d (%s) = %s"], Money(c.price), c.qty, c.priceSource, Money(c.total))
-    lines[#lines + 1] = format(L["AH cut %d%% (assumed) -%s · net if sold %s"], Round(c.rate * 100), Money(c.cut), Money(c.net))
+    lines[#lines + 1] = format(L["price %s x%d (%s) = %s"], Money(c.price), c.qty, c.priceLabel or c.priceSource,
+      Money(c.total))
+    lines[#lines + 1] = format(L["AH cut %d%%%s -%s · net if sold %s"], Round(c.rate * 100),
+      c.rateAssumed and L[" (assumed)"] or "", Money(c.cut), Money(c.net))
   else
     lines[#lines + 1] = L["no price yet"]
   end
@@ -229,9 +235,30 @@ end
 function Post.SetPrice(s, price)
   local input = s.frame and s.frame.PriceInput
   if not (input and input.SetAmount) then Post.Trace("set: no PriceInput:SetAmount on the frame") return false end
+  -- D-122: "set by Wuwei". Recorded first: SetAmount fires UpdatePostState itself, before it returns.
+  local prev = Post.lastSet
+  Post.lastSet = { id = s.itemID, slot = s.slotKey, price = price }
   local ok, err = pcall(input.SetAmount, input, price)
   Post.Trace("set: %d %d -> %d %s", s.itemID, s.unit or 0, price, ok and "ok" or ("ERROR " .. tostring(err)))
+  if not ok then Post.lastSet = prev end
   return ok
+end
+
+-- D-122: who put the price in the box. "set by Wuwei" (the last Accept-key write on this item), "Blizzard default"
+-- (Blizzard's vendor-based default or the cheapest listing it pre-selects, AuctionHouseSellFrameMixin:GetDefaultPrice
+-- and UpdatePriceSelection; a pure getter, no cache), else "typed". A typed price equal to either reads as Blizzard's.
+function Post.PriceLabel(s, live)
+  local u = s.unit
+  if not (u and u > 0) then return nil end
+  local set = Post.lastSet
+  if set and set.id == s.itemID and set.slot == s.slotKey and set.price == u then return L["set by Wuwei"] end
+  local f, def = s.frame, nil
+  if f and f.GetDefaultPrice then
+    local ok, v = pcall(f.GetDefaultPrice, f)
+    if ok then def = v end
+  end
+  if u == def or (live and live.first == u) then return L["Blizzard default"] end
+  return L["typed"]
 end
 
 -- Returns false when no item is in the sell frame (the key then does its usual job), true when it handled the press.
@@ -251,19 +278,30 @@ function Post.KeyPress()
     Say(format(L["%s: listings still loading; press again."], name))
     return true
   elseif v.action == "hold" then
+    -- D-115: the override posts at the lowest price the owner allows, never the plan ask (the ask parks the deposit
+    -- behind every cheaper listing): the cheapest listing's price if it keeps your min and break-even, else the gate.
     local now, key = GetTime and GetTime() or 0, s.itemID .. ":" .. tostring(s.slotKey)
+    if not v.override then
+      Say(format(L["%s: %s"], name, v.text))
+      return true
+    end
     if Post.holdKey == key and now - (Post.holdAt or 0) <= Post.HOLD_CONFIRM then
-      price, Post.holdKey = e.ask, nil
+      price, Post.holdKey = v.override, nil
     else
       Post.holdKey, Post.holdAt = key, now
-      Say(format(L["%s: %s Press again within %ds to set the plan ask %s anyway."], name, v.text, Post.HOLD_CONFIRM,
-        Money(e.ask)))
+      Say(format(L["%s: %s Press again within %ds to set %s (%s) anyway."], name, v.text, Post.HOLD_CONFIRM,
+        Money(v.override), L[v.overrideWhy] or v.overrideWhy))
       return true
     end
   else
     price = v.price
   end
   Post.holdKey = nil
+  if s.unit == price then
+    Say(format(L["%s: the price is already %s. Use Blizzard's Post button."], name, Money(price)))
+    Post.lastSet = { id = s.itemID, slot = s.slotKey, price = price }
+    return true
+  end
   if Post.SetPrice(s, price) then
     Say(format(L["%s: price set to %s. Check it, then use Blizzard's Post button."], name, Money(price)))
   else
@@ -301,6 +339,16 @@ function Post.Hide()
   if Post.frame then Post.frame:Hide() end
 end
 
+-- D-122: with a carry line, its floor is the only one. The daily plan's floor warning goes, and a box price under the
+-- carry floor (which is at or above break-even) already says what the cost-basis warnings would.
+local function Collapse(c, floorHit)
+  local out = {}
+  for _, w in ipairs(c.warnings) do
+    if not (w.code == "plan" or (floorHit and w.code == "basis")) then out[#out + 1] = w end
+  end
+  c.warnings = out
+end
+
 function Post.Update()
   if not (ns.db and ns.db.enabled and ns.db.post) then return Post.Hide() end
   local s = Post.Read()
@@ -318,12 +366,18 @@ function Post.Update()
   end
   local v = e and Carry.Verdict(e, live, c.basis)
   local ready = live and live.ready
+  c.priceLabel = Post.PriceLabel(s, ready and live or nil)
   -- The floor check needs no listings (D-100); the market checks wait for this item's listings.
   local guard = Post.Guard(s.unit, ready and live.lowest or nil, ready and e and e.ask or nil, v and v.floor)
-  if guard then c.warnings[#c.warnings + 1] = { code = "guard", text = guard } end
+  local floorHit = guard and v and s.unit and s.unit < v.floor
+  if e then
+    c.carry, c.verdict = e, v
+    Collapse(c, floorHit)
+  end
+  -- D-122: on HOLD the box price under the floor is said once, on the verdict line, not as a second red line.
+  if guard and not (floorHit and v.action == "hold") then c.warnings[#c.warnings + 1] = { code = "guard", text = guard } end
   local lines = Post.Lines(c)
   if e then -- listing mode (D-073): the carry plan's ask, re-judged against the live listings
-    c.carry, c.verdict = e, v
     local sig = s.itemID .. v.action .. tostring(v.price)
     if sig ~= Post.lastVerdict then -- trace each change of verdict, not every price-box keystroke
       Post.lastVerdict = sig
@@ -332,7 +386,11 @@ function Post.Update()
     end
     local head = Carry.Lines(e, v)
     if v.action == "hold" and s.unit and s.unit > 0 then -- D-100: say what Post would list at
-      head[2] = head[2] .. format(L[" · box %s"], ns.Plan.Money(s.unit))
+      head[2] = head[2] .. format(floorHit and L[" · box %s: CHECK PRICE, under your floor"] or L[" · box %s"],
+        ns.Plan.Money(s.unit))
+    end
+    if v.action == "hold" and v.override then -- D-115: what the confirmed override would write
+      head[2] = head[2] .. format(L[" · Accept twice sets %s"], ns.Plan.Money(v.override))
     end
     if v.price then -- D-101: the Accept key sets it
       head[#head] = head[#head] .. (s.unit == v.price and L[" · set"] or L[" · press Accept to set"])

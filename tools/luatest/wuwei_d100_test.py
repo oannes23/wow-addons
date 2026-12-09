@@ -29,7 +29,8 @@ def test_hold_with_blizzards_prefill_is_flagged():
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey); g.flushTimers()
     txt = pc.box(g)
     assert "HOLD" in txt and " · box 4g" in txt, txt
-    assert "CHECK PRICE: 4g is under your carry floor 7g 90s 40c" in txt, txt
+    # D-122: on HOLD the check is said once, on the verdict line
+    assert " · box 4g: CHECK PRICE, under your floor" in txt and "is under your carry floor" not in txt, txt
     assert len(g.filledWith) == 0 and itf.price == 40000              # nothing written without the key
     itf.price = 98800; itf.UpdatePostState(itf)                       # the player types the ask: the warning goes
     txt = pc.box(g)

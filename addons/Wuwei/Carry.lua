@@ -275,11 +275,15 @@ end
 --   hold:  their price would break the floor → don't post; wait for the cheap one to sell or carry it back.
 -- floor = max(entry min, break-even on the cost basis after the cut, FLOOR_SHARE x ask): playbook §G never starts a
 -- post 20 %+ under the market, and the ask is that market as the plan saw it.
+-- hold also returns gate = max(entry min, break-even), the owner's own limits without the 80 % term, and override =
+-- the price a confirmed override writes (D-115): the cheapest listing's price if it keeps the gate (the match the
+-- 80 % term refused), else the gate itself, rounded up to the step; overrideWhy names which. Never the plan ask.
 Carry.FLOOR_SHARE = 0.8
 function Carry.Verdict(e, live, basis)
   local cut = e.cut or Carry.CUT
-  local fl = math.max(e.min or 0, ceil(Carry.FLOOR_SHARE * e.ask))
-  if basis and basis > 0 then fl = math.max(fl, ceil(basis / (1 - cut))) end
+  local be = (basis and basis > 0) and ceil(basis / (1 - cut)) or 0
+  local gate = math.max(e.min or 0, be)
+  local fl = math.max(gate, ceil(Carry.FLOOR_SHARE * e.ask))
   local cost = basis or e.buyMax or 0
   local Money = ns.Plan.Money
   local v = { floor = fl }
@@ -305,6 +309,12 @@ function Carry.Verdict(e, live, basis)
       v.action = "hold"
       v.text = format(L["cheapest %s is under your floor %s: HOLD (wait for it to sell, or carry back)"], Money(low),
         Money(fl))
+      local g = ceil(gate / step) * step
+      v.gate = g
+      if g > 0 then
+        if target >= g then v.override, v.overrideWhy = target, "the cheapest listing, above your min and cost"
+        else v.override, v.overrideWhy = g, (be > (e.min or 0)) and "your break-even" or "your min" end
+      end
     end
   end
   if v.price then v.net = floor(v.price * (1 - cut) - cost + 0.5) end

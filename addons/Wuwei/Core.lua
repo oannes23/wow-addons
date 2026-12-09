@@ -219,7 +219,7 @@ local function Do(cmd, rest)
       Say("usage: /wuwei prices [full | short | off]  (no argument cycles)")
     end
   else
-    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default] | "
+    Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default|sell on|off] | "
       .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|study|stop|debug] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | sets [<id> auto|on|off] | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
@@ -326,6 +326,9 @@ local function OrreryOptions()
     { type = "header", label = L["Reports"] },
     { type = "action", label = L["Print the status"], run = function() Do("status") end },
     { type = "action", label = L["Print the ledger summary"], run = function() Do("ledger") end },
+    { type = "toggle", label = L["] loads the next item into the Sell tab"], get = function() return ns.db.keysSellSelect == true end,
+      set = function(v) Do("keys", v and "sell on" or "sell off") end,
+      tip = L["At the sell house, Accept loads the next carry item from your bags into Blizzard's Sell tab and a second Accept sets the price; Skip holds it for this visit and loads the next. You still click Post. Off until the in-game taint check passes (checklist 24)."] },
     { type = "action", label = L["Print the key bindings"], run = function() Do("keys") end },
     { type = "action", label = L["Bind the default keys"], run = function() Do("keys", "default") end,
       tip = L["Binds only keys that are free; never in combat."] },

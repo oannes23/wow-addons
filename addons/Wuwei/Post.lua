@@ -343,6 +343,8 @@ local function Line(s)
   return e
 end
 
+Post.LineFor = Line -- D-117: the sell queue asks whether a loaded item has a carry price here
+
 function Post.SetPrice(s, price)
   local input = s.frame and s.frame.PriceInput
   if not (input and input.SetAmount) then Post.Trace("set: no PriceInput:SetAmount on the frame") return false end

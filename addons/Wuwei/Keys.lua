@@ -21,7 +21,8 @@ Keys.PURCHASE_WAIT = 10 -- s: Skip refuses to move on while a sent purchase has 
 Keys.SEARCH_RETRY = 5 -- s: a search that never produced COMMODITY_SEARCH_RESULTS_UPDATED may be re-sent after this
 
 -- phase: idle -> searching -> ready -> quoting -> quoted -> purchasing -> idle
-local S = { queue = {}, idx = 1, phase = "idle" }
+-- held: item id -> true, sell plays the player skipped with `[` this AH visit (D-117)
+local S = { queue = {}, idx = 1, phase = "idle", held = {} }
 Keys.state = S
 
 local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
@@ -54,12 +55,17 @@ end
 -- D-113: a sell play for an item a quest still needs is never queued.
 local function QuestNeeds(p, house) return Keys.Mode(p, house) == "sell" and ns.Polestar.Needed(p.id) end
 
+-- D-117: the sell queue (`]` loads the next item from the bags into Blizzard's Sell tab). Opt-in until the in-game
+-- taint check (checklist 24) passes: /wuwei keys sell on|off, or the Orrery toggle.
+function Keys.SellSelect() return ns.db and ns.db.keysSellSelect == true or false end
+
 -- D-080: sells only while you hold the item; carry buys until your bags hold their qty. Sells first, then buys.
 -- Returns the play to queue (a carry buy is copied with its cap lowered to what's left), or nil.
 local function Gate(p, house)
   if p.item and p.item.signal == "REPOST" then return p, "repost" end -- D-090: the auction, not the bags, gates it
   local mode, held = Keys.Mode(p, house), Held(p.id)
   if QuestNeeds(p, house) then return nil, mode end
+  if mode == "sell" and S.held[p.id] then return nil, mode end -- D-117: skipped with `[` this visit
   if held == nil then return p, mode end
   if mode == "sell" then return held > 0 and p or nil, mode end
   local it = p.item
@@ -86,6 +92,40 @@ function Keys.PlanPlay(p)
   return true
 end
 
+-- D-117: the order of the carry sells at this house. Predicted profit = units in the bags x (P x (1 - cut) - cost),
+-- P = the snapshot floor at this house (Data/Prices.lua) capped at the ask (the verdict matches a lower floor and posts
+-- at the ask above it), cost = the ledger basis, else the line's pipeline cost, else its buy limit. A line whose
+-- snapshot floor would make the verdict HOLD is tagged likelyHold and goes after the others. Pure but for the reads.
+function Keys.SellRank(p, house)
+  local e = p.item and p.item.carry
+  if not e then return nil end
+  local dec = ns.Prices and ns.Prices.Decode and ns.Prices.Decode(p.id)
+  local snap = dec and house and dec[house] and dec[house].floor
+  local basis = ns.Ledger and ns.Ledger.CostBasis and ns.Ledger.CostBasis(p.id)
+  local v = snap and ns.Carry.Verdict(e, { ready = true, lowest = snap }, basis)
+  local price = v and v.price or e.ask
+  local cost = basis or e.cost or e.buyMax or 0
+  local units = math.max(1, Held(p.id) or 1)
+  return { profit = units * (price * (1 - (e.cut or 0)) - cost), likelyHold = v and v.action == "hold" or false }
+end
+
+local function SortSells(sells, house)
+  local keyed = {}
+  for i, p in ipairs(sells) do
+    local r = p.item and p.item.signal == "CARRY" and Keys.SellRank(p, house)
+    if r then p.item.likelyHold = r.likelyHold or nil end
+    -- carry lines first (by rank), then the daily plan's SELL rows in plan order
+    keyed[#keyed + 1] = { p = p, i = i, carry = r and 0 or 1, hold = (r and r.likelyHold) and 1 or 0, profit = r and r.profit or 0 }
+  end
+  table.sort(keyed, function(a, b)
+    if a.carry ~= b.carry then return a.carry < b.carry end
+    if a.hold ~= b.hold then return a.hold < b.hold end
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.i < b.i
+  end)
+  for i, k in ipairs(keyed) do sells[i] = k.p end
+end
+
 function Keys.Rebuild()
   local house = ns.House.Detect()
   if ns.Role and not ns.Role.Trading() then -- D-081: trading runs on the bank alt; the snipe key still works here
@@ -107,9 +147,16 @@ function Keys.Rebuild()
     if Keys.PlanPlay(p) and not carried[p.id] then Add(p) end
   end
   local q = {}
-  for _, p in ipairs(reposts) do q[#q + 1] = p end
-  for _, p in ipairs(sells) do q[#q + 1] = p end
-  for _, p in ipairs(buys) do q[#q + 1] = p end
+  if Keys.SellSelect() then -- D-117: the sell queue: carry sells by predicted profit, likely holds last; reposts last
+    SortSells(sells, house)
+    for _, p in ipairs(sells) do q[#q + 1] = p end
+    for _, p in ipairs(buys) do q[#q + 1] = p end
+    for _, p in ipairs(reposts) do q[#q + 1] = p end
+  else -- D-090 order
+    for _, p in ipairs(reposts) do q[#q + 1] = p end
+    for _, p in ipairs(sells) do q[#q + 1] = p end
+    for _, p in ipairs(buys) do q[#q + 1] = p end
+  end
   if Held(0) == nil then -- no bag API: the plan order as before (sells weren't gated, so don't reorder them)
     q = {}
     for _, p in ipairs(reposts) do q[#q + 1] = p end
@@ -192,16 +239,26 @@ function Keys.BannerText()
   local held = mode == "sell" and Held(play.id) or nil
   local count = held and format(L[" ×%d in bags"], held) or (it.qtyCap and (" ×" .. it.qtyCap) or "")
   local head = format("[%d/%d] %s %s%s · %s", S.idx, n, Plan.Colorize(it.signal, it.signal), ItemName(play.id),
-    count, Plan.Rule(it, house))
+    count, Plan.Rule(it, house)) .. (it.likelyHold and L[" (likely hold)"] or "")
   if it.signal == "REPOST" then head = format("[%d/%d] %s %s · %s", S.idx, n, Plan.Colorize("REPOST", "REPOST"),
     ItemName(play.id), Plan.Rule(it, house)) end
   local skip = format(L["Skip: next (%d/%d)"], S.idx % n + 1, n)
   local step
-  if mode == "repost" then
+  if mode == "sell" and Keys.SellSelect() then -- D-117
+    local loaded = Keys.Loaded()
+    skip = L["Skip: hold this one, load the next"]
+    if loaded == play.id then
+      step = L["Accept: set the price (then Blizzard's Post button)"]
+    elseif not Keys.SellTab() then
+      step = L["Open the Sell tab: Accept loads it from your bags"]
+    else
+      step = L["Accept: load it into the Sell tab"]
+    end
+  elseif mode == "sell" then
+    step = format(L["Pick it in the Sell tab (sell ≥ %s); /wuwei keys sell on lets Accept load it"], Plan.Money(it.sellMin))
+  elseif mode == "repost" then
     step = S.offer or (S.phase == "searching" and L["Searching... (Accept re-sends after a few seconds)"])
       or L["Accept: check the live floor (a search), then it says what to cancel and post"]
-  elseif mode == "sell" then
-    step = format(L["Accept: open the sell flow (post with Blizzard's Post button, sell ≥ %s)"], Plan.Money(it.sellMin))
   elseif S.gear then
     step = it.buyMax and format(L["Gear: Blizzard's list is open; click Buyout on a listing ≤ %s (Accept searches again)"],
       Plan.Money(it.buyMax)) or L["Gear: click in Blizzard UI (keyboard buy supports commodities only)"]
@@ -343,27 +400,128 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Accept: one step
 ----------------------------------------------------------------------------------------------------
-local function OpenSell(play)
+----------------------------------------------------------------------------------------------------
+-- Sell queue (SPEC D-117, amends D-025/D-101). With /wuwei keys sell on, at the sell house:
+--   ] with the Sell tab empty (or holding an item you held with [): load the current sell play's first bag stack with
+--     AuctionHouseFrame:SetPostItem (Blizzard's own bag-click path, ContainerFrame.lua; plain Lua, not restricted).
+--   ] with it loaded: Post.KeyPress sets the price (D-101/D-115). A hand-picked carry item is priced the same way.
+--   ] with a hand-picked item that has no carry line here: the first press says so; a second within HOLD_CONFIRM s
+--     loads the queue's item instead.
+--   [ : "not this one": hold the item for this visit, move on and load the next sell play.
+-- Posting stays Blizzard's Post button (D-025); nothing here sets the duration (a CVar) or a binding.
+----------------------------------------------------------------------------------------------------
+local function SellFrames()
   local ahf = _G.AuctionHouseFrame
-  local it = play.item
-  -- Select the first matching stack from the bags so Blizzard's sell frame (and our post helper) show it. Posting
-  -- stays Blizzard's Post button: no PostCommodity/PostItem call exists in this addon.
-  if ns.db.keysSellSelect == true and ahf.SetPostItem then -- opt-in until the taint check (checklist) passes in game
-    for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS or 4 do
-      for slot = 1, C_Container.GetContainerNumSlots(bag) do
-        if C_Container.GetContainerItemID(bag, slot) == play.id then
-          local ok = pcall(ahf.SetPostItem, ahf, ItemLocation:CreateFromBagAndSlot(bag, slot))
-          Say(format(L["%s: sell flow opened. Floor ≥ %s; press Accept to set the carry price, then use Blizzard's Post button."],
-            ItemName(play.id), ns.Plan.Money(it.sellMin)))
-          if not ok then Say(L["Could not select the item automatically; pick it in the Sell tab."]) end
-          return
-        end
-      end
+  return ahf, ahf and ahf.CommoditiesSellFrame, ahf and ahf.ItemSellFrame
+end
+
+-- The item id loaded in a shown sell frame, or nil. Reads only (GetItem is a plain getter).
+function Keys.Loaded()
+  local _, cf, itf = SellFrames()
+  for _, f in ipairs({ cf or false, itf or false }) do
+    if f and f.IsShown and f:IsShown() and f.GetItem then
+      local loc = f:GetItem()
+      if loc and (not loc.IsValid or loc:IsValid()) then return C_Item.GetItemID(loc) end
     end
-    Say(format(L["No %s in your bags."], ItemName(play.id)))
-    return
   end
-  Say(format(L["Open the Sell tab and pick %s (floor ≥ %s)."], ItemName(play.id), ns.Plan.Money(it.sellMin)))
+  return nil
+end
+
+-- The Sell tab is open (AuctionHouseFrameMixin:IsListingAuctions, a plain getter). Unknown = assume open.
+function Keys.SellTab()
+  local ahf = _G.AuctionHouseFrame
+  if not (ahf and ahf.IsListingAuctions) then return true end
+  local ok, v = pcall(ahf.IsListingAuctions, ahf)
+  return not ok or v and true or false
+end
+
+local function BagStack(id)
+  for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS or 4 do
+    for slot = 1, C_Container.GetContainerNumSlots(bag) do
+      if C_Container.GetContainerItemID(bag, slot) == id then return bag, slot end
+    end
+  end
+  return nil
+end
+
+-- Load a sell play's first bag stack into Blizzard's sell frame. SetPostItem returns quietly when the item's data
+-- isn't cached (Blizzard_AuctionHouseFrame.lua:614-616): the frame is checked afterwards and the press says so.
+local function LoadPlay(play)
+  local ahf = _G.AuctionHouseFrame
+  local name = ItemName(play.id)
+  if not (ahf and ahf.SetPostItem) then Say(format(L["Pick %s in the Sell tab."], name)) return end
+  local bag, slot = BagStack(play.id)
+  if not bag then Say(format(L["No %s in your bags."], name)) return end
+  local ok = pcall(ahf.SetPostItem, ahf, ItemLocation:CreateFromBagAndSlot(bag, slot))
+  if not ok then Say(L["Could not select the item automatically; pick it in the Sell tab."]) return end
+  if Keys.Loaded() == play.id then
+    Say(format(L["%s loaded (%d/%d). Accept sets the price, then use Blizzard's Post button; Skip holds it and loads the next."],
+      name, S.idx, #S.queue))
+  else
+    if C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, play.id) end
+    Say(format(L["%s: item data still loading; press Accept again."], name))
+  end
+end
+
+local function OpenSell(play)
+  if Keys.SellSelect() then
+    if not Keys.SellTab() then Say(format(L["Open the Sell tab, then press Accept: it loads %s from your bags."], ItemName(play.id))) return end
+    return LoadPlay(play)
+  end
+  Say(format(L["Open the Sell tab and pick %s (floor ≥ %s). /wuwei keys sell on lets Accept load it."],
+    ItemName(play.id), ns.Plan.Money(play.item.sellMin)))
+end
+
+-- Sell mode's Accept. Returns true when it handled the press; false lets Post.KeyPress and the queue run as before.
+local function SellAccept()
+  local play = Current()
+  local sellPlay = play and Keys.Mode(play, S.house) == "sell" and play or nil
+  local loaded = Keys.Loaded()
+  if loaded and S.held[loaded] then loaded = nil end -- an item held with [ counts as an empty frame
+  if not loaded then
+    if sellPlay then OpenSell(sellPlay) return true end
+    return false -- no sell play left: the queue (buys, reposts) runs below
+  end
+  local s = ns.Post.Read()
+  if s and ns.Post.LineFor(s) then return false end -- a carry item here (queued or hand-picked): Post.KeyPress prices it
+  local name = ItemName(loaded)
+  if sellPlay and loaded == sellPlay.id then -- the queue's own item with no carry price (a plan SELL row)
+    Say(format(L["%s has no carry price here: type it and use Blizzard's Post button, or Skip for the next item."], name))
+    return true
+  end
+  if not sellPlay then return false end
+  local now, key = GetTime(), loaded
+  if S.offList == key and now - (S.offListAt or 0) <= ns.Post.HOLD_CONFIRM then
+    S.offList = nil
+    LoadPlay(sellPlay)
+    return true
+  end
+  S.offList, S.offListAt = key, now
+  Say(format(L["%s isn't on the carry list for this house: price left as it is. Press Accept again within %ds to load %s instead."],
+    name, ns.Post.HOLD_CONFIRM, ItemName(sellPlay.id)))
+  return true
+end
+
+-- Sell mode's Skip: hold the loaded queue item (else the current sell play) for this visit, move on, load the next.
+local function SellSkip()
+  local play = Current()
+  local loaded = Keys.Loaded()
+  local target
+  for _, p in ipairs(S.queue) do
+    if loaded and p.id == loaded and Keys.Mode(p, S.house) == "sell" then target = p end
+  end
+  target = target or (play and Keys.Mode(play, S.house) == "sell" and play) or nil
+  if not target then return false end
+  S.held[target.id] = true
+  Keys.Rebuild()
+  local nxt = Current()
+  if nxt and Keys.Mode(nxt, S.house) == "sell" then
+    Say(format(L["Held %s for this visit."], ItemName(target.id)))
+    OpenSell(nxt)
+  else
+    Say(format(L["Held %s for this visit; no more items to sell here."], ItemName(target.id)))
+  end
+  return true
 end
 
 local function DoSearch(play)
@@ -448,7 +606,11 @@ end
 
 local function AcceptImpl()
   if not AHOpen() then Say(L["Open the auction house first."]) return end
-  if ns.Post and ns.Post.KeyPress() then return end -- D-101: an item in the Sell tab: Accept sets its carry price
+  local sell = Keys.SellSelect()
+  if sell and SellAccept() then return end -- D-117: load the next item, or the off-list confirm
+  local held = sell and Keys.Loaded()
+  held = held and S.held[held]
+  if not held and ns.Post and ns.Post.KeyPress() then return end -- D-101: an item in the Sell tab: Accept sets its carry price
   if Keys.snipe.phase ~= "idle" then Say(L["A snipe is in progress; press the snipe key to finish it."]) return end
   local play = Current()
   if not play then
@@ -492,6 +654,7 @@ local function SkipImpl()
     Say(L["Purchase sent; waiting for the server before skipping."])
     return
   end
+  if Keys.SellSelect() and AHOpen() and S.phase == "idle" and SellSkip() then return end -- D-117
   local n = #S.queue
   if n == 0 then Keys.Rebuild() n = #S.queue end
   if S.phase == "quoting" or S.phase == "quoted" then
@@ -734,6 +897,8 @@ local H = {}
 
 function H.AUCTION_HOUSE_SHOW()
   if ns.Repost then ns.Repost.ResetSkipped() end
+  S.held, S.offList = {}, nil -- D-117: holds last one AH visit
+  if Keys.SellSelect() then S.queue, S.idx = {}, 1 end -- D-117: a new visit starts at the top of the sell queue
   local AH = C_AuctionHouse
   -- D-090's live check needs the owned list. The ledger already queries it at AUCTION_HOUSE_SHOW; a second query made
   -- the server answer twice, and an in-between list was read as everything sold (D-095). Query here only when the
@@ -763,6 +928,7 @@ end
 
 function H.AUCTION_HOUSE_CLOSED()
   ns.SnipeLog.Close() -- D-092
+  S.held, S.offList = {}, nil -- D-117
   Keys.Reset()
   Keys.SnipeReset()
   S.gear = nil
@@ -830,6 +996,17 @@ function H.ITEM_DATA_LOAD_RESULT() end
 local ACTIONS = { "WUWEI_ACCEPT", "WUWEI_SKIP", "WUWEI_SNIPE" }
 
 function Keys.Slash(arg)
+  local sub, val = (arg or ""):lower():match("^(%S*)%s*(%S*)")
+  if sub == "sell" then -- D-117: the sell queue toggle (SavedVariables only; no binding, no CVar)
+    if val == "on" then ns.db.keysSellSelect = true
+    elseif val == "off" then ns.db.keysSellSelect = false
+    elseif val ~= "" then Say(L["usage: /wuwei keys sell [on|off]"]) return end
+    Say(Keys.SellSelect() and L["sell queue: on (at the sell house, Accept loads the next carry item from your bags into the Sell tab; Skip holds it and loads the next)"]
+      or L["sell queue: off (Accept prices the item you pick in the Sell tab)"])
+    Keys.Rebuild()
+    Banner.Refresh()
+    return
+  end
   if arg == "default" then
     if InCombatLockdown() then Say(L["Not in combat."]) return end
     local changed

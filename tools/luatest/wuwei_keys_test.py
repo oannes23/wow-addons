@@ -292,22 +292,23 @@ def test_sell_never_posts():
     rt, ns, g = boot3()
     K = ns.Keys
     press(g, "skip"); press(g, "skip")                               # 8153 SELL (Wildvine): in bags (bag 1 slot 2)
-    assert banner(g)[1].startswith("Accept: open the sell flow (post with Blizzard's Post button, sell ≥ 50s)")
+    assert banner(g)[1].startswith("Pick it in the Sell tab (sell ≥ 50s); /wuwei keys sell on lets Accept load it"), banner(g)
     ah = g.AuctionHouseFrame
     press(g, "accept")                                               # default: bag pick is opt-in (taint check pending)
     assert len(ah.postItem) == 0 and calls(g) == []
-    ns.db.keysSellSelect = True                                      # JNS opts in after the in-game taint check
+    ns.db.keysSellSelect = True                                      # the owner opts in after the in-game taint check
+    K.state.idx = 3                                                  # (the mock's SetPostItem only records; D-117 tests load)
+    assert K.state.queue[3].id == 8153, [p.id for p in K.state.queue.values()]
     before = len(g.printed)
     press(g, "accept"); press(g, "accept")
     assert len(ah.postItem) == 2 and ah.postItem[1].itemID == 8153   # selected in Blizzard's sell frame only
     assert calls(g) == [] and len(g.sent) == 0                       # no purchase, post, bid or cancel call; no search
-    assert "sell flow opened. Floor ≥ 50s" in out_since(g, before)
-    press(g, "skip"); press(g, "accept")                             # 4338 SELL, also in bags
-    assert ah.postItem[3].itemID == 4338 and calls(g) == []
-    press(g, "skip")                                                 # 2589 BUY; leave via skip back to a SELL
+    assert "Wildvine: item data still loading; press Accept again." in out_since(g, before)
+    K.state.idx = 4; press(g, "accept")                              # 4338 SELL, also in bags
+    assert K.state.queue[4].id == 4338 and ah.postItem[3].itemID == 4338 and calls(g) == []
     # Item not in bags: say so, still no calls
     g.BAGS = rt.eval("{}")
-    for _ in range(3): press(g, "skip")
+    K.state.idx = 3
     before = len(g.printed); press(g, "accept")
     assert "No Wildvine in your bags." in out_since(g, before) and calls(g) == []
     # SHUTTLE at the destination (Blackwater) is the sell side
@@ -317,9 +318,9 @@ def test_sell_never_posts():
     assert K.state.house == 117
     q = K.state.queue
     assert [p.id for p in q.values()][0] == 3357 and K.Mode(q[1], 117) == "sell"
-    assert "Accept: open the sell flow" in banner(g)[1]
-    assert q[K.state.idx].id == 8153                                 # the cursor survives a reopen
-    while q[K.state.idx].id != 3357: press(g, "skip")
+    assert "Accept: load it into the Sell tab" in banner(g)[1], banner(g)
+    assert K.state.idx == 1                                          # D-117: in sell mode a visit starts at the top
+    K.state.idx = 1                                                  # (sell mode's Skip holds; tested in the D-117 tests)
     press(g, "accept")
     assert calls(g) == [] and len(g.sent) == 0 and ah.postItem[len(ah.postItem)].itemID == 3357
 
@@ -511,6 +512,8 @@ def test_orrery_menu_runs_the_slash_paths():
          "UnitGUID = function() return 'Player-1-0000AAAA' end WuweiDB.roles = { ['Player-1-0000AAAA'] = 'bank' }"),
         ("Open carry list", None, "list", ""),
         ("Plan buys (strategy B)", True, "planbuys on", ""), ("Plan buys (strategy B)", False, "planbuys off", "WuweiDB.planBuys = true"),
+        ("] loads the next item into the Sell tab", True, "keys sell on", ""),                     # D-117
+        ("] loads the next item into the Sell tab", False, "keys sell off", "WuweiDB.keysSellSelect = true"),
     ]
     for label, val, line, pre in cases:
         res = []

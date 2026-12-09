@@ -7,7 +7,7 @@
 local _, ns = ...
 local L = ns.L
 
-local format, floor, ipairs = string.format, math.floor, ipairs
+local format, floor, ceil, ipairs = string.format, math.floor, math.ceil, ipairs
 
 local Post = {}
 ns.Post = Post
@@ -77,7 +77,108 @@ local function DurationText(index, assumed)
   return label .. (assumed and " (assumed)" or "")
 end
 
-local RED = "|cffff4040"
+local RED, AMBER, GREY, WHITE, GREEN = "|cffff4040", "|cffffb000", "|cffa0a0a0", "|cffffffff", "|cff40e060"
+
+----------------------------------------------------------------------------------------------------
+-- Paid -> profit -> deposit at risk (SPEC D-118). One block for every item in the sell frame, carry line or not.
+----------------------------------------------------------------------------------------------------
+Post.RISK_AMBER, Post.RISK_RED = 0.10, 0.25 -- deposit at risk as a share of the profit if sold (rule-11 threshold reused)
+
+-- Pure. p = { qty, price (per unit, nil = none), rate, basis, basisQty (ledger pool), cost (pipeline cost on the carry
+-- line), buyMax (carry buy limit), deposits = { [1..3] = copper or nil }, deposit (the selected one), duration,
+-- bags (units of the item in the bags, or nil) }.
+-- Cost, in this order and always labelled (never blended): the ledger's average over bought-unsold units ("ledger"),
+-- the carry line's pipeline cost ("pipeline"), the carry buy limit as an upper estimate ("plan"), else none.
+-- Returns { qty, price, gross, cut, net, costUnit, costKind, costN, covers, bags, profit, profitUnit, pct, breakEven,
+--   deposit, share, level = nil|"amber"|"red", advice = a shorter duration index or nil }.
+function Post.Profit(p)
+  local r = { qty = math.max(1, p.qty or 1) }
+  if p.basis and p.basis > 0 then
+    r.costUnit, r.costKind, r.costN = p.basis, "ledger", p.basisQty
+    if p.bags and p.basisQty and p.bags > p.basisQty then r.covers, r.bags = p.basisQty, p.bags end -- a mixed pool
+  elseif p.cost and p.cost > 0 then r.costUnit, r.costKind = p.cost, "pipeline"
+  elseif p.buyMax and p.buyMax > 0 then r.costUnit, r.costKind = p.buyMax, "plan" end
+  local rate = p.rate or 0
+  if r.costUnit then r.breakEven = ceil(r.costUnit / (1 - rate)) end
+  if p.price and p.price > 0 then
+    r.price = p.price
+    r.gross = p.price * r.qty
+    r.cut = Round(r.gross * rate)
+    r.net = r.gross - r.cut
+    if r.costUnit then
+      r.profit = r.net - r.costUnit * r.qty
+      r.profitUnit = Round(r.profit / r.qty)
+      r.pct = r.profit / (r.costUnit * r.qty)
+    end
+  end
+  local d = p.deposits or {}
+  r.deposit = p.deposit or (p.duration and d[p.duration])
+  local base = r.profit or r.net
+  if r.deposit and base then
+    if base <= 0 then r.level = "red"
+    else
+      r.share = r.deposit / base
+      r.level = (r.share > Post.RISK_RED and "red") or (r.share > Post.RISK_AMBER and "amber") or nil
+      -- B5: duration advice only. A shorter duration that risks less is named; Wuwei never sets the duration
+      -- (AuctionHouseAlignedDurationMixin:SetDuration writes the CVar auctionHouseDurationDropdown: player state).
+      local shorter = p.duration and p.duration > 1 and p.duration - 1
+      if r.level and shorter and d[shorter] and d[shorter] < r.deposit then r.advice = shorter end
+    end
+  end
+  return r
+end
+
+local function Signed(x) return (x >= 0 and "+" or "-") .. ns.Plan.Money(math.abs(Round(x))) end
+
+-- Pure: the block's lines. r = Post.Profit; c = { rate, rateAssumed, priceLabel, duration, durationAssumed,
+-- deposits, vendor }.
+function Post.ProfitLines(r, c)
+  local Money = ns.Plan.Money
+  local out, q = {}, r.qty
+  local function Each(unit) return q > 1 and format(L["%s/u × %d = %s"], Money(unit), q, Money(unit * q)) or Money(unit) end
+  -- Paid
+  if r.costKind == "ledger" then
+    out[#out + 1] = format(L["Paid %s (avg of %d bought, ledger)"], Each(r.costUnit), r.costN or 0)
+      .. (r.covers and (GREY .. format(L[" · cost covers %d of %d in bags"], r.covers, r.bags) .. "|r") or "")
+  elseif r.costKind == "pipeline" then
+    out[#out + 1] = format(L["Cost %s (pipeline)"], Each(r.costUnit))
+  elseif r.costKind == "plan" then
+    out[#out + 1] = format(L["Paid ≤ %s (plan buy limit, no buy on record)"], Each(r.costUnit))
+  else
+    out[#out + 1] = GREY .. L["Paid: no cost on record (looted, gifted, crafted?)"]
+      .. (c.vendor and c.vendor > 0 and format(L[" · vendor %s/u"], Money(c.vendor)) or "") .. "|r"
+  end
+  -- Sell at
+  if r.price then
+    out[#out + 1] = format(L["Sell at %s (%s) · cut %d%%%s -%s → %s"], Each(r.price), c.priceLabel or "?",
+      Round((c.rate or 0) * 100), c.rateAssumed and L[" (assumed)"] or "", Money(r.cut), Money(r.net))
+  else
+    out[#out + 1] = L["Sell at: no price yet"]
+  end
+  -- Profit if sold
+  if r.profit then
+    local color = r.profit > 0 and GREEN or RED
+    local per = q > 1 and format(L["%s/u, %s total"], Signed(r.profitUnit), Signed(r.profit)) or Signed(r.profit)
+    out[#out + 1] = color .. format(L["Profit if sold %s (%+d%%)"], per, Round(r.pct * 100)) .. "|r"
+      .. format(L[" · break-even %s/u"], Money(r.breakEven))
+  elseif r.net then
+    out[#out + 1] = format(L["Net if sold %s (no cost to subtract)"], Money(r.net))
+  end
+  -- At risk: the selected duration's deposit in white (amber/red by its share of the profit), the others grey
+  local d, parts = c.deposits or {}, {}
+  for i = 1, 3 do
+    if i ~= c.duration and d[i] then parts[#parts + 1] = DurationText(i) .. " " .. Money(d[i]) end
+  end
+  local col = (r.level == "red" and RED) or (r.level == "amber" and AMBER) or WHITE
+  out[#out + 1] = format(L["At risk if it expires: %sdeposit %s (%s)|r"], col, r.deposit and Money(r.deposit) or "?",
+    DurationText(c.duration, c.durationAssumed)) .. (#parts > 0 and (GREY .. " · " .. table.concat(parts, " · ") .. "|r") or "")
+  if r.advice then
+    out[#out + 1] = AMBER .. format(r.profit and L["Duration: the %s deposit is %d%% of the profit if sold; %s risks %s. Your choice in Blizzard's dropdown."]
+      or L["Duration: the %s deposit is %d%% of the net if sold; %s risks %s. Your choice in Blizzard's dropdown."],
+      DurationText(c.duration), Round((r.share or 0) * 100), DurationText(r.advice), Money(d[r.advice])) .. "|r"
+  end
+  return out
+end
 
 -- Pure: display lines for a Compute result. c.carry (set by Post.Update) = the item's carry line at this house: it is
 -- then the single source of the price rule (D-122), so the daily plan's line and floor are left out.
@@ -94,17 +195,10 @@ function Post.Lines(c)
   else
     lines[#lines + 1] = L["not in the plan"]
   end
-  lines[#lines + 1] = format(L["deposit %s · duration %s"], c.deposit and Money(c.deposit) or "?",
-    DurationText(c.duration, c.durationAssumed))
-  if c.price then
-    lines[#lines + 1] = format(L["price %s x%d (%s) = %s"], Money(c.price), c.qty, c.priceLabel or c.priceSource,
-      Money(c.total))
-    lines[#lines + 1] = format(L["AH cut %d%%%s -%s · net if sold %s"], Round(c.rate * 100),
-      c.rateAssumed and L[" (assumed)"] or "", Money(c.cut), Money(c.net))
-  else
-    lines[#lines + 1] = L["no price yet"]
-  end
-  lines[#lines + 1] = c.basis and format(L["cost basis %s/unit (%d held)"], Money(c.basis), c.basisQty) or L["cost basis: none on record"]
+  -- D-118: paid, sell at, profit if sold, deposit at risk (replaces the separate deposit, price, cut and basis lines)
+  local r = c.profit or Post.Profit({ qty = c.qty, price = c.price, rate = c.rate, basis = c.basis, basisQty = c.basisQty,
+    deposits = c.deposits, deposit = c.deposit, duration = c.duration })
+  for _, l in ipairs(Post.ProfitLines(r, c)) do lines[#lines + 1] = l end
   if c.hours then lines[#lines + 1] = "|cffa0a0a0" .. c.hours .. "|r" end -- when to post (D-064)
   for _, w in ipairs(c.warnings) do lines[#lines + 1] = RED .. "! " .. w.text .. "|r" end
   return lines
@@ -154,11 +248,27 @@ function Post.Read()
     local _, buyout = f:GetPrice()
     unit = buyout
   end
+  -- D-118: the deposit at every duration (2, 8, 24 h; two extra unrestricted calls), the selected one asked last.
+  local AH, deposits = C_AuctionHouse, {}
+  for d = 1, 3 do
+    if d ~= duration then
+      local ok, v
+      if isCommodity then ok, v = pcall(AH.CalculateCommodityDeposit, itemID, d, qty)
+      else ok, v = pcall(AH.CalculateItemDeposit, loc, d, qty) end
+      deposits[d] = ok and type(v) == "number" and v or nil
+    end
+  end
   local deposit
   if isCommodity then
-    deposit = C_AuctionHouse.CalculateCommodityDeposit(itemID, duration, qty)
+    deposit = AH.CalculateCommodityDeposit(itemID, duration, qty)
   else
-    deposit = C_AuctionHouse.CalculateItemDeposit(loc, duration, qty)
+    deposit = AH.CalculateItemDeposit(loc, duration, qty)
+  end
+  deposits[duration] = deposit
+  local CI, bags = C_Item, nil
+  if CI and CI.GetItemCount then -- bags only (posting can't reach the bank): the mixed-pool note (D-118)
+    local ok, n = pcall(CI.GetItemCount, itemID, false)
+    if ok and type(n) == "number" then bags = n end
   end
   local house = ns.House.Detect()
   local slotKey
@@ -166,7 +276,8 @@ function Post.Read()
     local ok, bag, slot = pcall(loc.GetBagAndSlot, loc)
     if ok and bag then slotKey = bag .. ":" .. tostring(slot) end
   end
-  return { itemID = itemID, qty = qty, unit = unit, deposit = deposit, house = house, duration = duration,
+  return { itemID = itemID, qty = qty, unit = unit, deposit = deposit, deposits = deposits, bags = bags,
+    house = house, duration = duration,
     durationAssumed = assumed, vendor = VendorPrice(itemID, ns.Plan.Item(itemID)), frame = f,
     isCommodity = isCommodity, slotKey = slotKey, loc = loc }
 end
@@ -377,6 +488,14 @@ function Post.Update()
   local v = e and Carry.Verdict(e, live, c.basis)
   local ready = live and live.ready
   c.priceLabel = Post.PriceLabel(s, ready and live or nil)
+  -- D-118: the block prices the box; with no box price, the carry verdict's price ("at the Wuwei price")
+  local price = (s.unit and s.unit > 0) and s.unit or nil
+  if not price and v and v.price then price, c.priceLabel = v.price, L["at the Wuwei price"]
+  elseif not price and c.price then price, c.priceLabel = c.price, c.priceSource end
+  c.deposits, c.vendor = s.deposits, s.vendor
+  c.profit = Post.Profit({ qty = c.qty, price = price, rate = c.rate, basis = c.basis, basisQty = c.basisQty,
+    cost = e and e.cost, buyMax = e and e.buyMax, deposits = s.deposits, deposit = s.deposit, duration = s.duration,
+    bags = s.bags })
   -- The floor check needs no listings (D-100); the market checks wait for this item's listings.
   local guard = Post.Guard(s.unit, ready and live.lowest or nil, ready and e and e.ask or nil, v and v.floor)
   local floorHit = guard and v and s.unit and s.unit < v.floor

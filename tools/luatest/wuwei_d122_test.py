@@ -20,8 +20,8 @@ def test_carry_line_is_the_single_source():
     lines = txt.split("\n")
     assert lines[0].startswith("CARRY plan: ask 9g 88s"), txt
     assert "not in the plan" not in txt and "plan floor" not in txt, txt
-    assert "AH cut 15% -" in txt and "(assumed)" not in txt, txt          # 15 % at Blackwater is confirmed
-    assert "price 9g 50s x1 (Blizzard default)" in txt, txt               # the cheapest listing Blizzard pre-selects
+    assert "cut 15% -" in txt and "(assumed)" not in txt, txt             # 15 % at Blackwater is confirmed
+    assert "Sell at 9g 50s (Blizzard default)" in txt, txt                # the cheapest listing Blizzard pre-selects
 
 
 def test_off_the_carry_list_keeps_the_plan_line():
@@ -29,7 +29,7 @@ def test_off_the_carry_list_keeps_the_plan_line():
     pc.at_blackwater(g)
     itf = pc.sell_item(g, g.AuctionHouseFrame, 4338, price=777)
     txt = pc.box(g)
-    assert "CARRY" not in txt and "price 7s 77c x1 (typed)" in txt, txt
+    assert "CARRY" not in txt and "Sell at 7s 77c (typed)" in txt, txt
 
 
 def test_price_labels():
@@ -41,9 +41,9 @@ def test_price_labels():
     g.fire("ITEM_SEARCH_RESULTS_UPDATED", itf.listDisplayedItemKey)
     assert "(Blizzard default)" in pc.box(g), pc.box(g)
     g.Wuwei_Accept()                                                       # the plan ask: nobody is cheaper
-    assert itf.price == 98800 and "price 9g 88s x1 (set by Wuwei)" in pc.box(g), pc.box(g)
+    assert itf.price == 98800 and "Sell at 9g 88s (set by Wuwei)" in pc.box(g), pc.box(g)
     itf.price = 97000; itf.UpdatePostState(itf)
-    assert "price 9g 70s x1 (typed)" in pc.box(g), pc.box(g)
+    assert "Sell at 9g 70s (typed)" in pc.box(g), pc.box(g)
     # a second press when the box already holds the verdict price writes nothing and says so
     g.Wuwei_Accept()
     n = len(g.filledWith); before = len(g.printed)

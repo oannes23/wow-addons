@@ -206,7 +206,8 @@ end
 
 local function Num(v) return type(v) == "number" and v == v and v >= 0 and v < 2 ^ 53 and v or nil end
 
--- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note } with numbers checked, or nil.
+-- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost } with numbers checked, or nil.
+-- cost (optional, D-118): the pipeline's cost per unit for stock the ledger has no buy for; absent in today's export.
 function Carry.Item(id, now)
   if not Carry.On(now) then return nil end
   for _, e in ipairs(Carry.Get().items) do
@@ -217,8 +218,9 @@ function Carry.Item(id, now)
       local from, to = Num(e.from) or Carry.FROM, Num(e.to) or Carry.TO
       local cut = Carry.CutAt(to)
       local m = Num(e.min) or (buyMax and ceil((buyMax + math.max(2000, 0.15 * buyMax)) / (1 - cut))) or 0
+      local cost = Num(e.cost)
       return { id = id, from = from, to = to, cut = cut, buyMax = buyMax, qty = Num(e.qty) or 1, ask = ask,
-               min = min(m, ask), note = e.note }
+               min = min(m, ask), note = e.note, cost = cost and cost > 0 and cost or nil }
     end
   end
   return nil

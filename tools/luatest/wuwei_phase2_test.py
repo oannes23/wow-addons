@@ -111,10 +111,10 @@ def test_fees_and_post_helper():
     txt = strip(box.text.text)
     last = [d for d in g.depositCalls.values()][-1]
     assert (last[1], last[2], last[3], last[4]) == ("c", 4338, 3, 20), list(last.values())  # commodity deposit API
-    assert "deposit 60s" in txt, txt                                                  # 100*20*3 = 6000c = 60s
+    assert "deposit 60s (#3)" in txt, txt                                             # 100*20*3 = 6000c = 60s
     assert txt.startswith("SELL ≥ 4s 20c\n"), txt
-    assert "price 5s x20 (typed) = 1g" in txt and "AH cut 5% (assumed) -5s · net if sold 95s" in txt, txt
-    assert "cost basis: none on record" in txt and "!" not in txt, txt
+    assert "Sell at 5s/u × 20 = 1g (typed) · cut 5% (assumed) -5s → 95s" in txt, txt   # D-118 block
+    assert "Paid: no cost on record" in txt and "!" not in txt, txt
     # Item frame path: buyout from GetPrice, CalculateItemDeposit
     cf.shown = False
     itf = ah.ItemSellFrame
@@ -122,14 +122,14 @@ def test_fees_and_post_helper():
     itf.UpdatePostState(itf)
     last = [d for d in g.depositCalls.values()][-1]
     assert (last[1], last[2], last[3], last[4]) == ("i", 4304, 1, 2)
-    assert "price 12s x2" in strip(box.text.text)
+    assert "Sell at 12s/u × 2" in strip(box.text.text)
     # Duration fallback chain: frame -> CVar -> assumed 2 (labelled)
     rt.execute("AuctionHouseFrame.ItemSellFrame.GetDuration = function() return nil end")
     itf.UpdatePostState(itf)
-    assert "duration 3" in strip(box.text.text) or "duration #3" in strip(box.text.text)   # CVar "3"
+    assert "deposit 3s (#3)" in strip(box.text.text), strip(box.text.text)            # CVar "3": 50 x 2 x 3
     g.cvars["auctionHouseDurationDropdown"] = None
     itf.UpdatePostState(itf)
-    assert "(assumed)" in strip(box.text.text) and ns.Post.last.duration == 2
+    assert "(#2 (assumed))" in strip(box.text.text) and ns.Post.last.duration == 2
     rt.execute("AuctionHouseFrame.ItemSellFrame.GetDuration = function(self) return self.dur end")
     # Cleared selection / AH closed hides the box; disabled hides it
     itf.item = None; itf.UpdatePostState(itf); assert not box.shown
@@ -153,7 +153,7 @@ def test_protection_warnings():
     cf.price = 300; cf.UpdatePostState(cf); assert codes() == ["plan"]                 # below plan floor
     cf.price = 90; cf.UpdatePostState(cf); assert codes() == ["vendor", "plan"]        # below vendor too
     txt = box_text = g.WuweiPostFrame.text.text
-    assert txt.count("|cffff4040") == 2 and "price below vendor sell price (1s)" in strip(txt)   # red text
+    assert txt.count("|cffff4040! ") == 2 and "price below vendor sell price (1s)" in strip(txt)   # red warning lines
     # Cost basis: 100 bought at 450 each
     ns.Ledger.Add("buy", 4338, 100, 450, "test", rt.eval("{ total = 45000 }"))
     cf.price = 410; cf.UpdatePostState(cf); assert codes() == ["plan", "basis"]
@@ -297,7 +297,7 @@ def test_cost_basis_pnl_cap_slash():
     # CostBasis feeds the post helper
     cf = ah.CommoditiesSellFrame; cf.shown = True; cf.item = g.mkLoc(4338); cf.qty = 1; cf.price = 450
     cf.UpdatePostState(cf)
-    assert "cost basis 4s/unit (140 held)" in strip(g.WuweiPostFrame.text.text), strip(g.WuweiPostFrame.text.text)
+    assert "Paid 4s (avg of 140 bought, ledger)" in strip(g.WuweiPostFrame.text.text), strip(g.WuweiPostFrame.text.text)
 
     # Size cap: oldest dropped first
     assert Lg.MAX_ENTRIES == 5000

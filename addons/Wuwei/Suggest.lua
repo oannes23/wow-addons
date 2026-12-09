@@ -64,8 +64,9 @@ function Suggest.Decide(entry, accept)
   return ok
 end
 
--- Placement (D-110). The frame tries each candidate place in turn and keeps the first one that is fully on screen
--- and clear of every shown bag, so its rows never sit over the backpack (bags are often moved, e.g. by Drift).
+-- Placement (D-110, D-116). The frame tries each candidate place in turn and keeps the first one that is fully on
+-- screen and clear of every shown bag and of our own post box and keys banner, so its rows never sit over the
+-- backpack (bags are often moved, e.g. by Drift) or over the box you are posting with.
 -- If no candidate is clear, the first one is used. Rectangles are compared in screen pixels (GetRect x effective
 -- scale), so frames at different scales compare correctly. Read-only on Blizzard frames.
 local function Rect(fr)
@@ -116,10 +117,21 @@ local function BagRects()
 end
 Suggest.BagRects = BagRects
 
+-- D-116 (placement): our own boxes that share the panel's edges. The post box sits under the panel (Post.lua Place)
+-- and the keys banner above it (Keys.lua Banner.Show), exactly where the first two places were, so the Suggested
+-- rows covered the post box mid-posting. Shown ones are kept clear like the bags, and the places move past them.
+local function Shown(f) return f and f.IsShown and f:IsShown() and f or nil end
+local function OurBoxes()
+  local post = Shown(ns.Post and ns.Post.frame)
+  local banner = Shown(ns.Keys and ns.Keys.Banner and ns.Keys.Banner.frame)
+  return post, banner
+end
+
 local function Candidates()
   local panel = ns.Panel and ns.Panel.frame
   if ctx == "ah" and panel and panel:IsShown() then
-    return { { "TOPLEFT", panel, "BOTTOMLEFT", 0, -4 }, { "BOTTOMLEFT", panel, "TOPLEFT", 0, 4 },
+    local post, banner = OurBoxes()
+    return { { "TOPLEFT", post or panel, "BOTTOMLEFT", 0, -4 }, { "BOTTOMLEFT", banner or panel, "TOPLEFT", 0, 4 },
              { "TOPRIGHT", panel, "TOPLEFT", -4, 0 }, { "TOPLEFT", panel, "TOPRIGHT", 4, 0 } }
   elseif ctx == "ah" and _G.AuctionHouseFrame then
     local ah = _G.AuctionHouseFrame
@@ -135,6 +147,13 @@ end
 
 local function Anchor(f)
   local cands, bags, screen = Candidates(), BagRects(), Rect(UIParent)
+  if ctx == "ah" then -- D-116: the post box and the keys banner are kept clear too
+    local post, banner = OurBoxes()
+    for _, b in ipairs({ post or false, banner or false }) do
+      local r = b and Rect(b)
+      if r then bags[#bags + 1] = r end
+    end
+  end
   for i, c in ipairs(cands) do
     f:ClearAllPoints()
     f:SetPoint(c[1], c[2], c[3], c[4], c[5])
@@ -175,6 +194,9 @@ function Suggest.Refresh()
 end
 
 function Suggest.Hide() if frame then frame:Hide() end end
+
+-- D-116: re-place the frame when one of our boxes beside it appears, disappears or changes height (Post.Update/Hide).
+function Suggest.Replace() if frame and frame:IsShown() then Anchor(frame) end end
 function Suggest.Context() return ctx end
 
 local H = {}

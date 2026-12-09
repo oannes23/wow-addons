@@ -307,6 +307,7 @@ function Banner.Show()
   if panel then f:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 4) else f:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, 0) end
   f:Show()
   Banner.Refresh()
+  if ns.Suggest and ns.Suggest.Replace then ns.Suggest.Replace() end -- D-116: Suggested keeps clear of the banner
 end
 
 function Banner.Hide() if Banner.frame then Banner.frame:Hide() end end

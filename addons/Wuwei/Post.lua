@@ -335,8 +335,18 @@ local function Place(f)
   end
 end
 
+-- D-116: the Suggested frame keeps clear of this box; tell it when the box appears, goes or changes height.
+local function Moved()
+  local f = Post.frame
+  local sig = (f and f:IsShown()) and tostring(f.h or 0) or "hidden"
+  if sig == Post.placed then return end
+  Post.placed = sig
+  if ns.Suggest and ns.Suggest.Replace then pcall(ns.Suggest.Replace) end
+end
+
 function Post.Hide()
   if Post.frame then Post.frame:Hide() end
+  Moved()
 end
 
 -- D-122: with a carry line, its floor is the only one. The daily plan's floor warning goes, and a box price under the
@@ -403,8 +413,10 @@ function Post.Update()
   Post.frame.text:SetText(table.concat(lines, "\n"))
   local text = Post.frame.text
   local h = text.GetStringHeight and text:GetStringHeight() or 0
-  if Post.frame.SetHeight then Post.frame:SetHeight(math.max(126, h + 16)) end -- carry lines make the box taller
+  Post.frame.h = math.max(126, h + 16)
+  if Post.frame.SetHeight then Post.frame:SetHeight(Post.frame.h) end -- carry lines make the box taller
   Post.frame:Show()
+  Moved()
   Post.last = c
 end
 

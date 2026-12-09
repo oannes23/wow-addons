@@ -568,16 +568,21 @@ local function Place(f)
 end
 
 -- D-116: the Suggested frame keeps clear of this box; tell it when the box appears, goes or changes height.
+-- The item changing re-filters it too (D-116: while the box shows, Suggested lists only the loaded item's proposals).
 local function Moved()
   local f = Post.frame
-  local sig = (f and f:IsShown()) and tostring(f.h or 0) or "hidden"
+  local sig = (f and f:IsShown()) and (tostring(f.h or 0) .. ":" .. tostring(Post.item)) or "hidden"
   if sig == Post.placed then return end
+  local item = Post.placed and Post.placed:match(":(.*)$")
   Post.placed = sig
-  if ns.Suggest and ns.Suggest.Replace then pcall(ns.Suggest.Replace) end
+  local S = ns.Suggest
+  if not S then return end
+  if item ~= sig:match(":(.*)$") and S.Refresh then pcall(S.Refresh) elseif S.Replace then pcall(S.Replace) end
 end
 
 function Post.Hide()
   if Post.frame then Post.frame:Hide() end
+  Post.item = nil
   Moved()
 end
 
@@ -663,10 +668,16 @@ function Post.Update()
     for i = #dec, 1, -1 do table.insert(lines, 1, dec[i]) end
     local note = Carry.NoteLine(e) -- D-122: the line's note where you act on it, right under the verdict
     if note then table.insert(lines, 1, note) end
+    local prop = ns.Proposals and ns.Proposals.For(s.itemID, "ask") -- D-116: an open ask proposal for this item
+    if prop then
+      table.insert(lines, 1, GREY .. format(L["pipeline proposes ask %s (now %s): Apply or Dismiss in the Suggested box"],
+        ns.Plan.Money(prop.ask), ns.Plan.Money(e.ask)) .. "|r")
+    end
     table.insert(lines, 1, head[2])
     table.insert(lines, 1, head[1])
   end
   if not Post.frame then Post.frame = Build() end
+  Post.item = s.itemID
   Place(Post.frame)
   Post.frame.text:SetText(table.concat(lines, "\n"))
   local text = Post.frame.text

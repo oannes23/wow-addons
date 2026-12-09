@@ -1,6 +1,6 @@
 -- Carry proposals (SPEC D-089, ADR 0005 of the analysis repo): the pipeline's suggested carry-list changes, shown with
--- Accept and Reject. Data: ns.PLAN.proposals = { generated, items = { { id, item, action, from?, to?, qty?, buyMax?,
--- ask?, min?, why } } } (copper; Data/Plan.lua is generated, so every field is foreign data and type-checked, D-062).
+-- Apply and Dismiss (D-116; Accept and Reject before, which shared a name with the `]` key).
+-- Data: ns.PLAN.proposals = { generated, items = { { id, item, action, from?, to?, qty?, buyMax?, ask?, min?, why } } } (copper; Data/Plan.lua is generated, so every field is foreign data and type-checked, D-062).
 -- Accept goes through the carry-edit path (Carry.Add / Edit / Remove, D-073); Reject only records.
 -- Decisions: WuweiDB.proposalDecisions[id] = { d = "accept"|"reject", at = serverTime }. No names anywhere.
 local _, ns = ...
@@ -73,12 +73,28 @@ function Proposals.On()
   return not ns.Role or ns.Role.Trading()
 end
 
--- The open (undecided) entries, at most CAP. Empty when off or on a non-trading character.
-function Proposals.Open()
+-- D-116: the proposals' age (from their own `generated`), or nil when unknown.
+function Proposals.Age(now)
+  local p = ns.PLAN
+  local pr = type(p) == "table" and type(p.proposals) == "table" and p.proposals
+  local t = pr and ns.Plan.ParseTime(pr.generated)
+  if not t then return nil end
+  return math.max(0, (now or ns.Plan.Now()) - t)
+end
+
+-- D-116: proposals older than the carry list's own limit (Carry.STALE) were judged on books that are gone.
+function Proposals.Stale(now)
+  local age = Proposals.Age(now)
+  return age ~= nil and age > ns.Carry.STALE
+end
+
+-- The open (undecided) entries, at most CAP. Empty when off, on a non-trading character or stale (D-116).
+-- keep (optional, D-116): a filter applied before the cap (the Suggested frame's side filter).
+function Proposals.Open(keep)
   local out = {}
-  if not Proposals.On() then return out end
+  if not Proposals.On() or Proposals.Stale() then return out end
   for _, e in ipairs(Proposals.All()) do
-    if not Decided(e.id) then
+    if not Decided(e.id) and (not keep or keep(e)) then
       out[#out + 1] = e
       if #out >= Proposals.CAP then break end
     end
@@ -161,39 +177,84 @@ function Proposals.Prune()
   end
 end
 
-local ACTION_LABEL = { add = "ADD", qty = "QTY", ask = "ASK", drop = "DROP" }
+-- D-116: the first open proposal for `id` with this action, or nil (the post box's "pipeline proposes ask" line).
+function Proposals.For(id, action)
+  for _, e in ipairs(Proposals.Open(function(x) return x.item == id and (not action or x.action == action) end)) do
+    return e
+  end
+  return nil
+end
 
 function Proposals.ItemName(id) return C_Item.GetItemNameByID(id) or ("item " .. id) end
 
--- One display line: the action, the item, the numbers it sets, the producer's reason.
-function Proposals.Text(e)
-  local M, parts = ns.Plan.Money, {}
-  if e.qty then parts[#parts + 1] = "×" .. e.qty end
-  if e.buyMax and e.buyMax > 0 then parts[#parts + 1] = format(L["buy ≤ %s"], M(e.buyMax)) end
-  if e.ask then parts[#parts + 1] = format(L["ask %s"], M(e.ask)) end
-  if e.min and e.min > 0 then parts[#parts + 1] = format(L["min %s"], M(e.min)) end
-  local head = format("%s %s", ACTION_LABEL[e.action], Proposals.ItemName(e.item))
-  if #parts > 0 then head = head .. " · " .. table.concat(parts, " ") end
-  return e.why ~= "" and (head .. " · " .. e.why) or head
+-- D-116: the line as it stands on your carry list now (overlay applied), or nil.
+function Proposals.Current(id)
+  local c = ns.Carry.Get()
+  for _, raw in ipairs(c and c.items or {}) do
+    if type(raw) == "table" and raw.id == id then return raw end
+  end
+  return nil
 end
+
+local function HouseLabel(h) local lab = ns.Carry.LABEL[h] return lab and L[lab] or tostring(h) end
+local function Have(id)
+  local S = ns.Stock
+  return S and S.Text(S.Have(id), true) or nil
+end
+
+-- D-116: one display line per action, before -> after, read against the current line:
+--   ADD to carry: <item> · buy ≤ X ×N at Horde → sell at BW Y (min Z)
+--   QTY <item>: 2 → 4 (have 3)
+--   ASK <item>: 12g → 15g 99s 98c
+--   DROP from carry: <item> (have 2: they stay where they are)
+-- The producer's reason is Proposals.Why(e) (a second, grey line in the frame).
+function Proposals.Text(e)
+  local M, name = ns.Plan.Money, Proposals.ItemName(e.item)
+  local cur = Proposals.Current(e.item)
+  if e.action == "add" then
+    local from, to = e.from or ns.Carry.FROM, e.to or ns.Carry.TO
+    local buy = e.buyMax and e.buyMax > 0 and format(L["buy ≤ %s%s at %s → "], M(e.buyMax), e.qty and (" ×" .. e.qty) or "",
+      HouseLabel(from)) or ""
+    return format(L["ADD to carry: %s · %ssell at %s %s%s"], name, buy, HouseLabel(to), M(e.ask),
+      (e.min and e.min > 0) and format(L[" (min %s)"], M(e.min)) or "")
+  elseif e.action == "qty" then
+    local before = cur and (tonumber(cur.qty) or 1)
+    local have = Have(e.item)
+    return format(L["QTY %s: %s → %d"], name, before and tostring(before) or "?", e.qty)
+      .. (cur and "" or L[" (not on your list)"]) .. (have and (" (" .. have .. ")") or "")
+  elseif e.action == "ask" then
+    local before = cur and tonumber(cur.ask)
+    return format(L["ASK %s: %s → %s"], name, before and before > 0 and M(before) or "?", M(e.ask))
+      .. (cur and "" or L[" (not on your list)"])
+  end
+  local S = ns.Stock
+  local h = S and S.Have(e.item)
+  return format(L["DROP from carry: %s"], name)
+    .. ((h and h.total > 0) and format(L[" (%s: they stay where they are)"], S.Text(h, true)) or "")
+end
+
+function Proposals.Why(e) return e.why or "" end
 
 function Proposals.Lines()
   local out = {}
-  for i, e in ipairs(Proposals.Open()) do out[#out + 1] = format("%d. %s", i, Proposals.Text(e)) end
+  for i, e in ipairs(Proposals.Open()) do
+    out[#out + 1] = format("%d. %s", i, Proposals.Text(e)) .. (e.why ~= "" and (" · " .. e.why) or "")
+  end
   return out
 end
 
--- /wuwei suggest [on|off|list|accept <n>|reject <n>]
+-- /wuwei suggest [on|off|list|apply <n>|dismiss <n>] (accept/reject still work)
 function Proposals.Slash(rest)
   local sub, arg = (rest or ""):lower():match("^%s*(%S*)%s*(%S*)")
   if sub == "on" then ns.db.suggest = nil elseif sub == "off" then ns.db.suggest = false
-  elseif sub == "accept" or sub == "reject" then
+  elseif sub == "apply" or sub == "dismiss" or sub == "accept" or sub == "reject" then -- D-116: apply/dismiss
+    sub = (sub == "apply" or sub == "accept") and "accept" or "reject"
     local e = Proposals.Open()[tonumber(arg) or 0]
     if not e then return { L["no such open suggestion (/wuwei suggest lists them)"] } end
     local ok, why
     if sub == "accept" then ok, why = Proposals.Accept(e) else ok, why = Proposals.Reject(e) end
-    if not ok then return { format(L["could not %s: %s"], sub, tostring(why)) } end
-    return { format(sub == "accept" and L["accepted: %s"] or L["rejected: %s"], Proposals.Text(e)) }
+    if not ok then return { format(L["could not %s: %s"], sub == "accept" and L["apply"] or L["dismiss"], tostring(why)) } end
+    return { format(sub == "accept" and L["applied: %s"] or L["dismissed: %s"], Proposals.Text(e)) }
   end
   if ns.Suggest and ns.Suggest.Refresh then ns.Suggest.Refresh() end
   if sub == "on" or sub == "off" then

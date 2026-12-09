@@ -1,20 +1,35 @@
--- The "Suggested" frame (SPEC D-089, D-091): up to 5 open carry proposals with Accept and Reject, and the Sync button.
--- One small frame shown under the Wuwei panel at the auction house and beside the mailbox, on trading characters only
--- (Role.Trading, D-081). It shows only when there is something to show: an open proposal, or a pending sync.
+-- The "Suggested" frame (SPEC D-089, D-091, D-116): up to 5 open carry proposals with Apply and Dismiss, and the Sync
+-- button. One small frame shown under the Wuwei panel at the auction house and beside the mailbox, on trading characters
+-- only (Role.Trading, D-081). It shows only when there is something to show: an open proposal, or a pending sync.
+-- D-116: titled as what it is (the pipeline's carry-list edits, with their age), each row says before -> after with the
+-- reason on a grey second line, an explainer line says what Apply does, and the rows are filtered to the side you are
+-- on (and to the loaded item while the post box shows).
 -- Buttons here are plain clicks; nothing in this file calls a protected AH function.
 local _, ns = ...
 local L = ns.L
 
-local ipairs, format, type, pcall, rawget = ipairs, string.format, type, pcall, rawget
+local ipairs, format, type, pcall, rawget, tonumber = ipairs, string.format, type, pcall, rawget, tonumber
 
 local Suggest = {}
 ns.Suggest = Suggest
 
-local ROW_H, WIDTH = 20, 600
+local ROW_H, WIDTH, HEAD_H = 30, 620, 38
 local ctx -- "ah" | "mail" | nil: which window the frame is attached to
 local frame
 
 local function Say(msg) print(ns.Stamp() .. "|cff00ccffWuwei|r " .. msg) end
+
+local function Tip(btn, title, body)
+  btn:SetScript("OnEnter", function(self)
+    local tip = GameTooltip
+    if not tip then return end
+    tip:SetOwner(self, "ANCHOR_RIGHT")
+    tip:SetText(title)
+    tip:AddLine(body, 1, 1, 1, true)
+    tip:Show()
+  end)
+  btn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+end
 
 local function Build()
   local f = CreateFrame("Frame", "WuweiSuggestFrame", UIParent)
@@ -24,6 +39,10 @@ local function Build()
   bg:SetColorTexture(0, 0, 0, 0.8)
   f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -6)
+  f.explain = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  f.explain:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -22)
+  f.explain:SetWidth(WIDTH - 96)
+  f.explain:SetJustifyH("LEFT")
   f.sync = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   f.sync:SetSize(70, 18)
   f.sync:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -4)
@@ -33,21 +52,27 @@ local function Build()
   for i = 1, ns.Proposals.CAP do
     local row = CreateFrame("Frame", nil, f)
     row:SetSize(WIDTH - 16, ROW_H)
-    row:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -(24 + (i - 1) * ROW_H))
+    row:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -(HEAD_H + (i - 1) * ROW_H))
     row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.text:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
     row.text:SetWidth(WIDTH - 16 - 140)
     row.text:SetJustifyH("LEFT")
+    row.why = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    row.why:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -16)
+    row.why:SetWidth(WIDTH - 16 - 148)
+    row.why:SetJustifyH("LEFT")
     row.accept = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.accept:SetSize(66, ROW_H - 2)
+    row.accept:SetSize(66, 20)
     row.accept:SetPoint("RIGHT", row, "RIGHT", -70, 0)
-    row.accept:SetText(L["Accept"])
+    row.accept:SetText(L["Apply"])
     row.accept:SetScript("OnClick", function() Suggest.Decide(row.entry, true) end)
+    Tip(row.accept, L["Apply"], L["Writes this edit into your carry list (the same as editing it in /wuwei list). The buy and sell keys use it from then on."])
     row.reject = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.reject:SetSize(66, ROW_H - 2)
+    row.reject:SetSize(66, 20)
     row.reject:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-    row.reject:SetText(L["Reject"])
+    row.reject:SetText(L["Dismiss"])
     row.reject:SetScript("OnClick", function() Suggest.Decide(row.entry, false) end)
+    Tip(row.reject, L["Dismiss"], L["Hides this suggestion and changes nothing. The decision is saved and goes to the pipeline with the ledger."])
     row:Hide()
     f.rows[i] = row
   end
@@ -59,9 +84,31 @@ function Suggest.Decide(entry, accept)
   if not entry then return false end
   local ok, why
   if accept then ok, why = ns.Proposals.Accept(entry) else ok, why = ns.Proposals.Reject(entry) end
-  if not ok then Say(format(L["could not %s: %s"], accept and L["accept"] or L["reject"], tostring(why))) end
+  if not ok then Say(format(L["could not %s: %s"], accept and L["apply"] or L["dismiss"], tostring(why))) end
   Suggest.Refresh()
   return ok
+end
+
+-- D-116: which proposals this window shows. At the mailbox (or with no window): all. At the AH: while the post box
+-- shows an item, only that item's; otherwise the side you are on: an add or a qty change where the line buys (its
+-- `from`), an ask change or a drop where it sells (its `to`). Unknown house: all.
+function Suggest.Keep(where, house, item)
+  if where ~= "ah" then return nil end
+  if item then return function(e) return e.item == item end end
+  if not house then return nil end
+  local Carry = ns.Carry
+  return function(e)
+    local cur = ns.Proposals.Current(e.item)
+    if e.action == "add" or e.action == "qty" then
+      return (e.from or (cur and tonumber(cur.from)) or Carry.FROM) == house
+    end
+    return (e.to or (cur and tonumber(cur.to)) or Carry.TO) == house
+  end
+end
+
+local function LoadedItem()
+  local P = ns.Post
+  return P and P.frame and P.frame:IsShown() and P.item or nil
 end
 
 -- Placement (D-110, D-116). The frame tries each candidate place in turn and keeps the first one that is fully on
@@ -172,7 +219,8 @@ Suggest.Anchor = Anchor
 
 -- Rows and button states for the current data, and show or hide the frame.
 function Suggest.Refresh()
-  local open = ns.Proposals.Open()
+  local house = ctx == "ah" and ns.House and ns.House.Detect() or nil
+  local open = ns.Proposals.Open(Suggest.Keep(ctx, house, LoadedItem()))
   local sync = ns.Sync.Pending() and (not ns.Keys or ns.Keys.state.phase == "idle")
   if #open == 0 and not sync then
     if frame then frame:Hide() end
@@ -181,14 +229,29 @@ function Suggest.Refresh()
   if not (ns.db and ns.db.enabled) then if frame then frame:Hide() end return end
   if not frame then frame = Build() Suggest.frame = frame end
   local f = frame
-  f.title:SetText(#open > 0 and format(L["Suggested (%d)"], #open) or L["Wuwei"])
+  if #open > 0 then
+    local age = ns.Proposals.Age()
+    f.title:SetText(format(#open == 1 and L["Pipeline suggests %d carry-list edit%s"] or L["Pipeline suggests %d carry-list edits%s"],
+      #open, age and format(L[" (%s ago)"], ns.Plan.AgeText(age)) or ""))
+    f.explain:SetText(L["Apply adds or changes this line in your carry list; the buy key then queues it. Dismiss hides it."])
+  else
+    f.title:SetText(L["Wuwei"])
+    f.explain:SetText("")
+  end
   if sync then f.sync:SetText(ns.Sync.Reloads() and L["Sync"] or L["Sync (/reload)"]) f.sync:Show() else f.sync:Hide() end
   for i, row in ipairs(f.rows) do
     local e = open[i]
     row.entry = e
-    if e then row.text:SetText(ns.Proposals.Text(e)) row:Show() else row.text:SetText("") row:Hide() end
+    if e then
+      row.text:SetText(ns.Proposals.Text(e))
+      row.why:SetText(ns.Proposals.Why(e))
+      row:Show()
+    else
+      row.text:SetText("") row.why:SetText("")
+      row:Hide()
+    end
   end
-  f:SetSize(WIDTH, 28 + #open * ROW_H)
+  f:SetSize(WIDTH, (#open > 0 and HEAD_H or 26) + #open * ROW_H + 4)
   Anchor(f)
   f:Show()
 end

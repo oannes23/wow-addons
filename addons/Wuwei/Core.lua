@@ -220,7 +220,7 @@ local function Do(cmd, rest)
     end
   else
     Say("usage: /wuwei [status | house <id|auto> | toggle | shuttle [on|off] | post [debug] | carry [on|off] | snipe <item>|off|log | ledger [clear confirm] | keys [default|sell on|off] | "
-      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|accept <n>|reject <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|study|stop|debug] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | sets [<id> auto|on|off] | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
+      .. "role [bank|none] | planbuys [on|off] | suggest [on|off|apply <n>|dismiss <n>] | reposts [on|off] | sync [on|off] | partner <Name Surname>|clear | stock [item] | sellers [sweep|study|stop|debug] | want <item> [price|auto] [qty] [tag] | unwant <item> | wanted | sets [<id> auto|on|off] | list | camp [ah|mail|bank|probe] | steals [on|off|wanted|all|scan|sound] | prices [full|short|off] | vendor [on|off] | vendors [clear] | probe]")
   end
 end
 
@@ -284,7 +284,7 @@ local function OrreryOptions()
       tip = L["Off: the key queue buys only from the carry list. On: the daily plan's endgame-accumulation buys join it."] },
     { type = "toggle", label = L["Show Suggested"], get = function() return ns.db.suggest ~= false end,
       set = function(v) Do("suggest", v and "on" or "off") end,
-      tip = L["Carry-list proposals from the pipeline, with Accept and Reject (bank alts only)."] },
+      tip = L["Carry-list edits the pipeline suggests, with Apply and Dismiss (bank alts only)."] },
     { type = "toggle", label = L["Repost queue"], get = function() return ns.db.reposts ~= false end,
       set = function(v) Do("reposts", v and "on" or "off") end,
       tip = L["Offers to reprice your undercut auctions in the key queue, after a live check."] },

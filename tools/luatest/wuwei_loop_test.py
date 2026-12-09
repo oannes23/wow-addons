@@ -125,7 +125,11 @@ def test_clock_falls_back_to_time():
 
 
 # ---- D-089 proposals ----------------------------------------------------------------------------------------------
-def rows(g):
+def rows(g, where="mail"):
+    """The shown rows. D-116 filters the AH view to the side you are on, so the decision tests look from the mailbox
+    (every proposal); where="ah" keeps the AH view."""
+    if where == "mail" and g.__wuwei_ns.Suggest.Context() != "mail":
+        g.fire("MAIL_SHOW")
     f = g.WuweiSuggestFrame
     return f, [r for r in f.rows.values() if r.shown]
 
@@ -136,13 +140,21 @@ def test_proposals_render_and_cap():
     assert [e.id for e in open_] == ["p-5555-add-20261109", "p-7976-qty-20261109", "p-16051-ask-20261109",
                                      "p-999-drop-20261109", "p-6001-add-20261109"], [e.id for e in open_]   # 5 cap; bad ones skipped
     assert len(list(ns.Proposals.All().values())) == 7                                       # 4 + 3 valid, all bad ignored
+    # at the Horde AH (the buy side): adds and qty changes only (D-116 side filter), under the Wuwei panel
+    f, shown = rows(g, "ah")
+    assert f.points[1][2].name == "WuweiPanelFrame" and f.points[1][3] == "BOTTOMLEFT"       # under the Wuwei panel
+    assert [strip(r.text.text).split(":")[0] for r in shown] == ["ADD to carry", "QTY item 7976"] + ["ADD to carry"] * 3
+    # at the mailbox: all of them, before -> after, the why on its own line
     f, shown = rows(g)
     assert f.shown and len(shown) == 5
     txt = strip(shown[0].text.text)
-    assert txt.startswith("ADD item 5555") and "×10" in txt and "buy ≤ 13s" in txt
-    assert "ask 65s 99c" in txt and "min 40s" in txt and "BW 66s (64), 54/d" in txt, txt
-    assert strip(f.title.text) == "Suggested (5)"
-    assert f.points[1][2].name == "WuweiPanelFrame" and f.points[1][3] == "BOTTOMLEFT"       # under the Wuwei panel
+    assert txt == "ADD to carry: item 5555 · buy ≤ 13s ×10 at Horde → sell at BW 65s 99c (min 40s)", txt
+    assert shown[0].why.text == "BW 66s (64), 54/d; Horde 12s; dep 1s"
+    assert [strip(r.text.text) for r in shown[1:4]] == ["QTY item 7976: 2 → 5 (have 0)", "ASK item 16051: 8g 70s → 8g",
+                                                         "DROP from carry: item 999"], [strip(r.text.text) for r in shown]
+    assert strip(f.title.text) == "Pipeline suggests 5 carry-list edits (42m ago)", strip(f.title.text)
+    assert "Apply adds or changes this line in your carry list" in f.explain.text
+    assert (shown[0].accept.text, shown[0].reject.text) == ("Apply", "Dismiss")
     assert not f.sync.shown                                                                   # nothing to sync yet
 
 
@@ -163,7 +175,7 @@ def test_accept_applies_carry_edit_and_persists():
     shown[0].accept.scripts.OnClick()                                                         # ask 16051
     assert ns.Carry.Item(16051).ask == 80000
     f, shown = rows(g)
-    assert strip(shown[0].text.text).startswith("DROP")
+    assert strip(shown[0].text.text).startswith("DROP from carry")
     shown[0].accept.scripts.OnClick()                                                         # drop 999
     assert ns.Carry.Item(999) is None
     # persists: a fresh load with the saved decisions does not show them again
@@ -195,7 +207,7 @@ def test_accept_that_cannot_apply_is_refused_and_unrecorded():
     ns.Suggest.Refresh()
     f, shown = rows(g)
     shown[0].accept.scripts.OnClick()
-    assert "could not accept" in say(g, n)
+    assert "could not apply" in say(g, n)
 
 
 def test_absent_or_malformed_blocks_are_tolerated():

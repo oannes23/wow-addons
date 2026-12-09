@@ -1,4 +1,5 @@
-"""Wuwei SPEC D-116 (placement part): the Suggested frame keeps clear of the post box and the keys banner.
+"""Wuwei SPEC D-116: the Suggested frame keeps clear of the post box and the keys banner (placement), and says what
+it is: title, before -> after, the why, Apply/Dismiss, the side filter (presentation).
 
   uv run --no-project --with lupa python tools/luatest/wuwei_d116_test.py
 Reuses the loop harness (an open proposal, so the Suggested frame shows at the AH). Rectangles: the panel, the post
@@ -53,8 +54,13 @@ def show_post_box(rt, g):
     return cf
 
 
+PROP_4338 = r"""local ns = ...
+table.insert(ns.PLAN.proposals.items, 1, { id = "p-4338-ask", item = 4338, action = "ask", ask = 900, why = "t" })"""
+
+
 def test_suggested_avoids_the_post_box_and_banner():
     rt, ns, g = pl.boot()
+    rt.execute(PROP_4338, ns)                       # a proposal for the item loaded below keeps the frame up (side filter)
     f = g.WuweiSuggestFrame
     assert f.shown and g.WuweiKeysFrame.shown
     rt.execute(RECTS)
@@ -76,12 +82,52 @@ def test_suggested_avoids_the_post_box_and_banner():
 def test_post_box_appearing_moves_the_suggested_frame():
     """Post.Update tells Suggest when the box shows, without a Suggest event."""
     rt, ns, g = pl.boot()
+    rt.execute(PROP_4338, ns)
     f = g.WuweiSuggestFrame
     rt.execute(RECTS)
     ns.Suggest.Refresh()
     assert f.points[1][2].name == "WuweiPanelFrame"
     show_post_box(rt, g)
     assert f.points[1][2].name == "WuweiPostFrame", f.points[1][2].name
+
+
+def test_side_filter_loaded_item_and_post_box_note():
+    rt, ns, g = pl.boot()
+    f = g.WuweiSuggestFrame
+    shown = lambda: [pl.strip(r.text.text).split(":")[0] for r in f.rows.values() if r.shown]
+    g.WuweiDB.house = 117                                  # Blackwater, the sell side: ask changes and drops only
+    ns.Suggest.Refresh()
+    assert shown() == ["ASK item 16051", "DROP from carry"], shown()
+    # the post box loads a carry item with an open ask proposal: only that one, and the box says so
+    cf = g.AuctionHouseFrame.CommoditiesSellFrame
+    cf.shown = True; cf.item = g.mkLoc(16051); cf.qty = 1; cf.price = 0
+    cf.UpdatePostState(cf)
+    assert shown() == ["ASK item 16051"], shown()
+    box = pl.strip(g.WuweiPostFrame.text.text)
+    assert "pipeline proposes ask 8g (now 8g 70s): Apply or Dismiss in the Suggested box" in box, box
+    # an item with no proposal: the frame goes (nothing to show); posting it brings the side's list back
+    cf.item = g.mkLoc(4338); cf.UpdatePostState(cf)
+    assert not f.shown
+    cf.item = None; cf.UpdatePostState(cf)
+    assert f.shown and shown() == ["ASK item 16051", "DROP from carry"], shown()
+    # applied: no open ask proposal is left for the box to name
+    ok = ns.Proposals.Accept(ns.Proposals.For(16051, "ask"))
+    assert ok and ns.Proposals.For(16051, "ask") is None
+
+
+def test_stale_proposals_are_hidden_and_slash_apply_dismiss():
+    rt, ns, g = pl.boot()
+    g.SlashCmdList["WUWEI"]("suggest dismiss 1")
+    assert g.WuweiDB.proposalDecisions["p-5555-add-20261109"].d == "reject"
+    g.SlashCmdList["WUWEI"]("suggest apply 1")                                           # now the qty line
+    assert ns.Carry.Item(7976).qty == 5 and "applied: QTY item 7976" in pl.say(g)
+    f, rows = pl.rows(g)
+    assert rows[0].accept.scripts.OnEnter and rows[0].reject.scripts.OnLeave                 # tooltips on both buttons
+    # past the carry list's own limit (36 h) the proposals are hidden: their books are gone
+    g.server = g.server + 40 * 3600
+    assert ns.Proposals.Stale() and len(list(ns.Proposals.Open().values())) == 0
+    ns.Suggest.Refresh()
+    assert f.sync.shown and pl.strip(f.title.text) == "Wuwei" and not any(r.shown for r in f.rows.values())  # the sync stays
 
 
 def main():

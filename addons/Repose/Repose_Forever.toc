@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Repose
+## Notes: Rested XP gauge: how full your rested pool is (Well Rested aware) and when it will be full
+## Author: oannes23
+## Version: 0.1.0
+## IconTexture: Interface\Icons\Spell_Nature_Sleep
+## SavedVariables: ReposeDB
+## OptionalDeps: Orrery
+## AddonCompartmentFunc: Repose_OnCompartmentClick
+
+Locales\enUS.lua
+Rested.lua
+Core.lua

@@ -17,6 +17,7 @@ We build addons for **World of Warcraft: Forever** (launched 2026-11-04; codenam
 | Athanor | profession skill-up planner from AH prices | `Data/Ladder.lua` |
 | StraightHook | fishing helper with catch values | `Data/Prices.lua` |
 | Augur | tooltips at the cursor | none |
+| Repose | rested XP as a share of the cap (Well Rested aware), time to full | none |
 | Orrery | minimap menu and options hub for all our addons (ADR 0003) | none |
 | Headcount | census seeds (names stay in SavedVariables) | none |
 | ItemDataExport | dev tool: client item truth → collector dims | none (`Builtin.lua`, `Pairs.lua` are hand-written) |

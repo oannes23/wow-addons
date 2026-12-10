@@ -16,6 +16,7 @@ Target: **World of Warcraft: Forever** (codename Camelot, `WOW_PROJECT_ID` 18, c
 | [quest-tracker.md](quest-tracker.md) | Quest log, watch list, objective tracker ordering and anchors |
 | [dungeons.md](dungeons.md) | Forever dungeons: list, instance cap, loot facts (dungeon gear soulbound in practice, Blueprint bosses), loot data source |
 | [professions.md](professions.md) | Profession skill-ups: recipe colours from DB2, learn levels, trainer tiers, disenchanting, vendor reagents |
+| [rested-xp.md](rested-xp.md) | Rested XP rules, the Well Rested Legacy perk (ranks, IDs), the XP bar's rested fill and tooltip |
 | [calendar.md](calendar.md) | Reading the in-game calendar (holidays, raid resets): global month state, event types |
 | [polestar.md](polestar.md) | Calling the Polestar levelling-guide addon (optional dep): quest-needed items, Lookup guides, Nav API, licence |
 | [toc-and-loading.md](toc-and-loading.md) | Creating an addon. TOC, lifecycle, SavedVariables, settings |

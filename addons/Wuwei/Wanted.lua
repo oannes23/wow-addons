@@ -324,12 +324,7 @@ function Wanted.Resolve(line, house, now, idx, act, byID)
     commodity = line.commodity, note = line.note }
 end
 
-local function Held(id)
-  local CI = C_Item
-  if not (CI and CI.GetItemCount) then return nil end
-  local ok, n = pcall(CI.GetItemCount, id, false)
-  return ok and type(n) == "number" and n or nil
-end
+local function Held(id) return ns.Inventory.BagCount(id) end -- D-125: equipped copies are not stock
 
 -- Carry buy lines at `house` (their `from`), with Keys.lua's Gate rule: left = qty - max(bags, bought); qty 0 = hold.
 local function CarryEntries(house, now, into)

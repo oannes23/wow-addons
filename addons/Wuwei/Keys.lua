@@ -46,13 +46,9 @@ function Keys.Mode(play, house)
   if sig == "SHUTTLE" or sig == "CARRY" then return (house == ns.Plan.BLACKWATER) and "sell" or "buy" end
 end
 
--- Bag count (bags only: the bank can't be posted from), or nil when the API is missing (D-080).
-local function Held(id)
-  local CI = C_Item
-  if not (CI and CI.GetItemCount) then return nil end
-  local ok, n = pcall(CI.GetItemCount, id, false)
-  return ok and type(n) == "number" and n or nil
-end
+-- Bag count (bags only: the bank can't be posted from), or nil when the API is missing (D-080). Equipped copies are
+-- not stock (D-125: GetItemCount counts them).
+local function Held(id) return ns.Inventory.BagCount(id) end
 
 -- D-113: a sell play for an item a quest still needs is never queued.
 local function QuestNeeds(p, house) return Keys.Mode(p, house) == "sell" and ns.Polestar.Needed(p.id) end
@@ -197,6 +193,9 @@ function Keys.Rebuild()
   for i, p in ipairs(q) do if p.id == keepID then S.idx, kept = i, true end end
   if not kept then
     if keepID and #q > 0 then S.idx = math.min(oldIdx, #q) end -- the current play dropped: the next one moves up
+    -- D-125: in sell mode a sell leaves the queue only when posted or held, so nothing before the cursor is still to
+    -- do: go back to the head, or a sell the re-rank moved up (or that arrived there) is never current again
+    if Keys.SellSelect() and q[1] and Keys.Mode(q[1], house) == "sell" then S.idx = 1 end
     Keys.Reset()
   end
 end
@@ -470,10 +469,15 @@ function Keys.SellTab()
   return not ok or v and true or false
 end
 
+-- The first postable stack of id: a soulbound copy can't be posted (D-125).
 local function BagStack(id)
+  local C = C_Container
   for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS or 4 do
-    for slot = 1, C_Container.GetContainerNumSlots(bag) do
-      if C_Container.GetContainerItemID(bag, slot) == id then return bag, slot end
+    for slot = 1, C.GetContainerNumSlots(bag) do
+      if C.GetContainerItemID(bag, slot) == id then
+        local info = C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
+        if not (type(info) == "table" and info.isBound == true) then return bag, slot end
+      end
     end
   end
   return nil
@@ -486,7 +490,15 @@ local function LoadPlay(play)
   local name = ItemName(play.id)
   if not (ahf and ahf.SetPostItem) then Say(format(L["Pick %s in the Sell tab."], name)) return end
   local bag, slot = BagStack(play.id)
-  if not bag then Say(format(L["No %s in your bags."], name)) return end
+  if not bag then
+    -- D-125: nothing postable (an equipped or soulbound copy counted as held): hold it for this visit, load the next
+    S.held[play.id] = true
+    Say(format(L["%s: nothing to post in your bags (an equipped or soulbound copy?); held for this visit."], name))
+    Keys.Rebuild()
+    local nxt = Current()
+    if nxt and nxt.id ~= play.id and Keys.Mode(nxt, S.house) == "sell" then return LoadPlay(nxt) end
+    return
+  end
   local ok = pcall(ahf.SetPostItem, ahf, ItemLocation:CreateFromBagAndSlot(bag, slot))
   if not ok then Say(L["Could not select the item automatically; pick it in the Sell tab."]) return end
   if Keys.Loaded() == play.id then

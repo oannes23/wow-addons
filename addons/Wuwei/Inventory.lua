@@ -64,6 +64,41 @@ local function ScanBag(items, bag)
   return slots
 end
 
+-- D-125: copies of id worn in the 19 gear slots or sitting in an equipped bag slot. C_Item.GetItemCount counts them as
+-- held, but they can't be posted or mailed (a bank alt's own Runecloth Reagent Bag read as one to sell).
+Inventory.GEAR_SLOTS = 19
+function Inventory.Equipped(id)
+  local GI = GetInventoryItemID
+  if type(GI) ~= "function" or not Num(id) then return 0 end
+  local n = 0
+  local function At(inv)
+    local ok, v = pcall(GI, "player", inv)
+    if ok and Num(v) == id then n = n + 1 end
+  end
+  for inv = 1, Inventory.GEAR_SLOTS do At(inv) end
+  local C = C_Container
+  if C and C.ContainerIDToInventoryID then
+    for bag = 1, Num(NUM_TOTAL_EQUIPPED_BAG_SLOTS) or Inventory.BAGS_LAST do
+      local ok, inv = pcall(C.ContainerIDToInventoryID, bag)
+      inv = ok and Num(inv)
+      if inv then At(inv) end
+    end
+  end
+  return n
+end
+
+-- D-125: units of id in this character's bags that can be posted or mailed: GetItemCount(id, false) less the equipped
+-- copies, never below 0. nil when GetItemCount is missing. The equipped scan runs only when the count is above 0.
+function Inventory.BagCount(id)
+  local CI = C_Item
+  if not (CI and CI.GetItemCount) then return nil end
+  local ok, n = pcall(CI.GetItemCount, id, false)
+  n = ok and Num(n) or nil
+  if not n then return nil end
+  if n > 0 then n = math.max(0, n - Inventory.Equipped(id)) end
+  return n
+end
+
 local function HaveContainer()
   return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo and true or false
 end

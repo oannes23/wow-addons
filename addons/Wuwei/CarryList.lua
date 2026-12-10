@@ -75,11 +75,7 @@ end
 
 function CarryList.Flip(from, to) return to, from end
 
-local function Held(id)
-  if not (C_Item and C_Item.GetItemCount) then return nil end
-  local ok, n = pcall(C_Item.GetItemCount, id, false)
-  return ok and type(n) == "number" and n or nil
-end
+local function Held(id) return ns.Inventory.BagCount(id) end -- D-125: equipped copies are not stock
 
 -- Rows in plan order, no frames: { id, name, from, to, buyMax, ask, min, qty, held (this character's bags), note,
 -- have (Stock.Have, D-119) }.

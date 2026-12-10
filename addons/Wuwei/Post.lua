@@ -381,11 +381,8 @@ function Post.Read()
     deposit = AH.CalculateItemDeposit(loc, duration, qty)
   end
   deposits[duration] = deposit
-  local CI, bags = C_Item, nil
-  if CI and CI.GetItemCount then -- bags only (posting can't reach the bank): the mixed-pool note (D-118)
-    local ok, n = pcall(CI.GetItemCount, itemID, false)
-    if ok and type(n) == "number" then bags = n end
-  end
+  -- bags only (posting can't reach the bank): the mixed-pool note (D-118); equipped copies are not stock (D-125)
+  local bags = ns.Inventory.BagCount(itemID)
   local house = ns.House.Detect()
   local slotKey
   if loc.GetBagAndSlot then

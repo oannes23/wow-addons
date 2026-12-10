@@ -1,5 +1,5 @@
 -- Stock (SPEC D-119): "how many do I have", account-wide across the bank alts, from what Wuwei already records in game.
---   bags    this character's bags live (C_Item.GetItemCount, bags only) when it is a bank alt (or no bank alt is set),
+--   bags    this character's bags live (Inventory.BagCount: bags only, equipped copies left out, D-125) when it is a bank alt (or no bank alt is set),
 --           the other bank alts' bag snapshots (D-102)
 --   bank    every bank alt's last bank visit (D-102) plus the account bank snapshot
 --   mail    every bank alt's last inbox read (D-102): AH returns and mail from the other alt wait here
@@ -54,12 +54,7 @@ local function PartCount(p, id)
   return Num(p.items[id]) or 0, Num(p.ts)
 end
 
-local function LiveBags(id)
-  local CI = C_Item
-  if not (CI and CI.GetItemCount) then return nil end
-  local ok, n = pcall(CI.GetItemCount, id, false)
-  return ok and Num(n) or nil
-end
+local function LiveBags(id) return ns.Inventory.BagCount(id) end -- D-125: equipped copies are not stock
 
 -- Ledger rows that put items in a bank alt's inbox, indexed by item: { [id] = { { ts, n, house, part } } }. part =
 -- "transit" for a mail sent to a bank alt (D-104 `attach`, `toRole` = bank:<house>), "returning" for an expired or

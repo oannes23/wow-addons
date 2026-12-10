@@ -306,11 +306,13 @@ def test_sell_never_posts():
     assert "Wildvine: item data still loading; press Accept again." in out_since(g, before)
     K.state.idx = 4; press(g, "accept")                              # 4338 SELL, also in bags
     assert K.state.queue[4].id == 4338 and ah.postItem[3].itemID == 4338 and calls(g) == []
-    # Item not in bags: say so, still no calls
+    # Item not in bags (counted, but no postable stack): D-125 holds it for the visit and says so; still no calls
     g.BAGS = rt.eval("{}")
     K.state.idx = 3
     before = len(g.printed); press(g, "accept")
-    assert "No Wildvine in your bags." in out_since(g, before) and calls(g) == []
+    out = out_since(g, before)
+    assert "Wildvine: nothing to post in your bags" in out and "held for this visit" in out, out
+    assert calls(g) == [] and K.state.held[8153]
     # SHUTTLE at the destination (Blackwater) is the sell side
     g.zone = "Everlook"
     g.BAGS = rt.eval("{ [1] = { [2] = 8153, [5] = 4338, [3] = 3357 } }")

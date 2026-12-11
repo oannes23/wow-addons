@@ -1,0 +1,6 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<!-- World map pin (SPEC D-004): Blizzard's pin mixin; OpenPing's setup runs after AcquirePin, so no global mixin. -->
+	<Frame name="OpenPingPinTemplate" mixin="MapCanvasPinMixin" enableMouse="true" virtual="true">
+		<Size x="14" y="14"/>
+	</Frame>
+</Ui>

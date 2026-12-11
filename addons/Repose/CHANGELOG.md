@@ -8,3 +8,4 @@
   - whether the rate is the model or measured.
 
   Repose measures your real rate from each logout and replaces the guide figures once it has three samples (`/repose samples`). `/repose bar always|hover|off` sets the bar text, also in Orrery.
+- Chat lines start with the local time (`[HH:MM] `), like our other addons (ADR 0005).

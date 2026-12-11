@@ -13,7 +13,15 @@ local BAR_MODES = { always = true, hover = true, off = true }
 -- Well Rested (SPEC: Legacy Adventure tree; node 110301, entry 136855, spell 1225478).
 local WR_NODE, WR_ENTRY, WR_SPELL = 110301, 136855, 1225478
 
-local function Say(msg) print("|cff7fbfffRepose|r " .. msg) end
+-- ADR 0005: our own chat lines start with the local time, "[HH:MM] ". No stamp when `date` is missing or errors.
+local date = date
+local function Stamp()
+  if type(date) ~= "function" then return "" end
+  local ok, s = pcall(date, "%H:%M")
+  return (ok and type(s) == "string") and ("[" .. s .. "] ") or ""
+end
+
+local function Say(msg) print(Stamp() .. "|cff7fbfffRepose|r " .. msg) end
 
 local function InitDB()
   ReposeDB = type(ReposeDB) == "table" and ReposeDB or {}

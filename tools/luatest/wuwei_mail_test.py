@@ -246,7 +246,8 @@ def test_settle_d054():
     # Older entries that must not take the invoice: a confirmed expiry, another house, a partial sale
     conf = L.Add("expired", 13927, 14, 800, "AUCTION_HOUSE_AUCTIONS_EXPIRED", rt.eval("{ auctionID = 6, house = 117 }"))
     other = L.Add("expired", 13927, 14, 800, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 7, inferred = true, house = 114 }"))
-    part = L.Add("sold", 13927, 14, 800, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 8, inferred = true, partial = true, house = 117 }"))
+    # D-126: a partial sale takes a sale invoice of its own quantity; this one (6) has none here
+    part = L.Add("sold", 13927, 6, 800, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 8, inferred = true, partial = true, house = 117 }"))
     guess = L.Add("expired", 13927, 14, 800, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 101623502, inferred = true, house = 117 }"))
     twin = L.Add("expired", 13927, 14, 800, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 10, inferred = true, house = 117 }"))
     cheap = L.Add("invoice", 13927, 14, 700, "MAIL", rt.eval('{ outcome = "sold", house = 117, at = 5 }'))
@@ -259,7 +260,7 @@ def test_settle_d054():
     assert (twin.kind, twin.inferred) == ("expired", True)                 # one invoice settles one auction
     assert L.Settle() == 0                                               # idempotent: one invoice, one entry
     # P&L counts the corrected sale
-    assert L.PnL().grossRevenue == 2 * 14 * 800                          # the partial sale plus the corrected one
+    assert L.PnL().grossRevenue == (6 + 14) * 800                        # the partial sale plus the corrected one
     # A return mail confirms a guessed sale as an expiry
     s = L.Add("sold", 2772, 40, 50, "OWNED_AUCTIONS_UPDATED", rt.eval("{ auctionID = 9, inferred = true, house = 114 }"))
     L.Add("invoice", 2772, 40, None, "MAIL", rt.eval('{ outcome = "expired", house = 114, at = 11 }'))
@@ -358,7 +359,9 @@ def test_settle_cancel_and_pieces_d056():
     L.Add("invoice", 4338, 3, 100, "MAIL", rt.eval('{ outcome = "sold", house = 117, at = 4 }'))
     L.Add("invoice", 4338, 7, None, "MAIL", rt.eval('{ outcome = "expired", house = 117, at = 5 }'))
     L.Settle()
-    assert (mixed.kind, mixed.inferred) == ("cancel", True)              # a sale plus a return is not one outcome
+    # D-126: a sale plus one return of the rest splits the guess: sold 3, then expired 7, both settled
+    rows = [(e.kind, e.qty, e.settled, e.wasKind) for e in g.WuweiDB.ledger.values() if e.auctionID == 3]
+    assert rows == [("sold", 3, True, "cancel"), ("expired", 7, True, "cancel")], rows
     # A cancel mail confirms a guessed cancel
     c = L.Add("cancel", 2772, 20, 50, "AUCTION_CANCELED", rt.eval("{ auctionID = 2, inferred = true, house = 114 }"))
     L.Add("invoice", 2772, 20, None, "MAIL", rt.eval('{ outcome = "canceled", house = 114, at = 3 }'))

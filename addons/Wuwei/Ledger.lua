@@ -438,8 +438,27 @@ end
 -- at login, after a new invoice and after a guessed vanish, so either may come first.
 -- D-056: guessed cancels settle too, and a remainder bought in pieces settles from several sale invoices whose
 -- quantities add up exactly (oldest first; a sum that overshoots matches nothing).
+-- D-126 (12-12, phantom sales): three gaps let an invoice settle the wrong auction.
+--   1. A confirmed outcome (a Sold row, a stated partial sale, AUCTION_HOUSE_AUCTIONS_EXPIRED) now takes its own
+--      invoice in a first pass (same outcome only; its kind never changes), so the invoice is not left free for a
+--      later guess of the same item to take.
+--   2. Causality: an invoice read before its auction was posted cannot describe it. With a stated post (not an owned-
+--      list inference, whose ts is only when we first saw it), the invoice's row ts must be at or after the post's,
+--      and its estimated arrival `at` no earlier than the post minus Mail.MAX_DRIFT.
+--   3. A remainder that partly sold and partly came back settles from k sale invoices plus ONE return invoice
+--      (expired or canceled) of the rest, n - k: the entry becomes the sale (qty k) and a new entry, right after it,
+--      the return (qty n - k), both settled.
 local OUTCOME_KIND = { sold = "sold", expired = "expired", canceled = "cancel" }
+local KIND_OUTCOME = { sold = "sold", expired = "expired", cancel = "canceled" }
 Ledger.SETTLE_WINDOW = 500 -- newest entries searched
+
+local function PostTimes(l)
+  local t = {}
+  for _, e in ipairs(l) do
+    if e.kind == "post" and e.auctionID and not e.inferred and t[e.auctionID] == nil then t[e.auctionID] = e.ts end
+  end
+  return t
+end
 
 function Ledger.Settle()
   local l = Ledger.Entries()
@@ -451,36 +470,101 @@ function Ledger.Settle()
   end
   if #free == 0 then return 0 end
   sort(free, function(a, b) return (a.at or 0) < (b.at or 0) end)
-  local n = 0
+  local posted = PostTimes(l)
+  local drift = (ns.Mail and ns.Mail.MAX_DRIFT) or 6 * 3600
+  local n, splits = 0, {}
+
+  local function match(e)
+    local pt = e.auctionID and posted[e.auctionID]
+    return function(inv)
+      if not (inv and inv.house == e.house and inv.itemID == e.itemID) then return false end
+      if inv.outcome == "sold" and inv.unit and e.unit and math.abs(inv.unit - e.unit) > 1 then return false end
+      if pt and ((inv.ts or 0) < pt or (inv.at and inv.at < pt - drift)) then return false end -- D-126 (2)
+      return true
+    end
+  end
+  local function take(e, js)
+    for _, j in ipairs(js) do
+      free[j].settles = e.auctionID or true
+      free[j] = false
+    end
+    n = n + 1
+  end
+  -- Sale invoices oldest first, stopping before a sum would overshoot `want`: returns their indices and the sum.
+  local function sales(same, want)
+    local sum, js = 0, {}
+    for j = 1, #free do
+      local inv = free[j]
+      if same(inv) and inv.outcome == "sold" then
+        if sum + (inv.qty or 0) > want then break end
+        sum, js[#js + 1] = sum + (inv.qty or 0), j
+        if sum == want then break end
+      end
+    end
+    return js, sum
+  end
+
+  -- Pass 1 (D-126 (1)): confirmed outcomes take their own invoice, same outcome, kind unchanged.
   for i = first, #l do
     local e = l[i]
-    if e.inferred and not e.partial and (e.kind == "sold" or e.kind == "expired" or e.kind == "cancel") then
-      local function same(inv)
-        return inv and inv.house == e.house and inv.itemID == e.itemID
-          and (inv.outcome ~= "sold" or not (inv.unit and e.unit) or math.abs(inv.unit - e.unit) <= 1)
-      end
-      local take
+    if KIND_OUTCOME[e.kind] and not e.settled and (not e.inferred or e.partial) then
+      local same, want = match(e), KIND_OUTCOME[e.kind]
+      local js
       for j = 1, #free do
-        if same(free[j]) and free[j].qty == e.qty then take = { j } break end
+        if same(free[j]) and free[j].outcome == want and free[j].qty == e.qty then js = { j } break end
       end
-      if not take then
-        local sum, js = 0, {}
-        for j = 1, #free do
-          if sum >= (e.qty or 0) then break end
-          if same(free[j]) and free[j].outcome == "sold" then sum, js[#js + 1] = sum + (free[j].qty or 0), j end
+      if not js and want == "sold" then
+        local s, sum = sales(same, e.qty or 0)
+        if #s > 1 and sum == e.qty then js = s end
+      end
+      if js then
+        e.settled = true
+        take(e, js)
+      end
+    end
+  end
+
+  -- Pass 2: guesses take the invoice's outcome.
+  for i = first, #l do
+    local e = l[i]
+    if e.inferred and not e.partial and KIND_OUTCOME[e.kind] then
+      local same, q = match(e), e.qty or 0
+      local js, kind
+      for j = 1, #free do
+        if same(free[j]) and free[j].qty == q then js, kind = { j }, OUTCOME_KIND[free[j].outcome] break end
+      end
+      if not js then
+        local s, sum = sales(same, q)
+        if #s > 1 and sum == q then
+          js, kind = s, "sold"
+        elseif #s > 0 and sum < q then -- D-126 (3): the rest came back in one return mail
+          for j = 1, #free do
+            local inv = free[j]
+            if same(inv) and inv.outcome ~= "sold" and inv.qty == q - sum then
+              local rest = {}
+              for k, v in pairs(e) do rest[k] = v end
+              rest.kind, rest.qty, rest.inferred, rest.settled, rest.split = OUTCOME_KIND[inv.outcome], q - sum, nil, true, true
+              if rest.kind ~= e.kind then rest.wasKind = e.kind end
+              inv.settles, free[j] = e.auctionID or true, false
+              splits[#splits + 1] = { after = e, row = rest }
+              js, kind = s, "sold"
+              e.qty, e.split = sum, true
+              break
+            end
+          end
         end
-        if #js > 1 and sum == e.qty then take = js end
       end
-      if take then
-        local kind = OUTCOME_KIND[free[take[1]].outcome]
+      if js then
         if kind ~= e.kind then e.wasKind = e.kind end
         e.kind, e.inferred, e.settled = kind, nil, true
-        for _, j in ipairs(take) do
-          free[j].settles = e.auctionID or true
-          free[j] = false
-        end
-        n = n + 1
+        take(e, js)
       end
+    end
+  end
+  for s = #splits, 1, -1 do -- insert each return row right after the sale it split from
+    local sp = splits[s]
+    for i = #l, 1, -1 do
+      if l[i] == sp.after then table.insert(l, i + 1, sp.row) break end
     end
   end
   if n > 0 then cache = nil end
@@ -871,6 +955,33 @@ function Ledger.Repair4()
   return n
 end
 
+
+-- One-time (D-126): settlements made before 0.25.0 let a stale invoice settle the wrong auction (phantom sales). Over
+-- the WHOLE ledger (the window would leave pairings that straddle its edge, and a confirmed sale just outside it could
+-- not reclaim its invoice): undo every Settle-made pairing (the guess gets its kind back from `wasKind` and is a
+-- guess again; every invoice is freed), then settle once with the window opened to the whole ledger under the D-126
+-- rules. Returns the number of entries reset.
+function Ledger.Repair5()
+  local db = ns.db
+  if not db or (db.ledgerRepair or 0) >= 5 then return 0 end
+  local l, n = db.ledger or {}, 0
+  for _, e in ipairs(l) do
+    if SETTLE_KINDS[e.kind] and e.settled then
+      if e.wasKind then e.kind, e.wasKind = e.wasKind, nil end
+      e.settled, e.inferred, e.repaired, n = nil, true, true, n + 1
+    elseif e.kind == "invoice" and e.settles then
+      e.settles = nil
+    end
+  end
+  db.ledgerRepair = 5
+  cache = nil
+  local w = Ledger.SETTLE_WINDOW
+  Ledger.SETTLE_WINDOW = math.max(w, #l)
+  pcall(Ledger.Settle)
+  Ledger.SETTLE_WINDOW = w
+  return n
+end
+
 function Ledger.Init()
   local db = ns.db
   db.ledger = db.ledger or {}
@@ -880,6 +991,7 @@ function Ledger.Init()
   Ledger.Repair2()
   Ledger.Repair3()
   Ledger.Repair4()
+  Ledger.Repair5()
   pcall(Ledger.Settle) -- D-054: settles guesses made before their invoice was read (and before 0.6.1)
   if Ledger.events then return end
   local ev = CreateFrame("Frame")

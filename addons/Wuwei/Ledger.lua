@@ -331,6 +331,11 @@ local SOLD = (Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold) or 1
 -- D-095: the visit's last owned list, when it was complete but empty: resolved at AUCTION_HOUSE_CLOSED, not on arrival.
 local visit = {}
 Ledger.GONE_KEEP = 3 * 86400 -- s: how long a guessed vanish can still be undone by its auction reappearing (D-095)
+-- D-127: post duration index (StartPost's duration, 1/2/3) -> seconds; the same 2/8/24 h as EstimateDeposit.
+Ledger.DURATION = { 2 * 3600, 8 * 3600, 24 * 3600 }
+-- D-127: server time of the newest QueryOwnedAuctions this session (ours, Blizzard's Auctions tab or another addon's).
+-- An owned list can only show an auction that existed when the query behind it was sent.
+local queryAt
 
 -- D-095: is the owned list the client holds complete? Blizzard's Auctions tab asks HasFullOwnedAuctionResults for the
 -- same thing (Blizzard_AuctionHouseAuctionsFrame.lua:236). A list read while a query is still answering lacks live
@@ -411,12 +416,25 @@ local function PruneGone(st, now)
   end
 end
 
+-- D-127: can an owned list say this auction is gone? A post we saw created (AUCTION_HOUSE_AUCTION_CREATED) but no list
+-- has shown yet is judged only by a list from a query sent after the post, or once its expiry time has passed. Seen in
+-- play: a bank alt with nothing listed opened the AH (complete, empty answer), posted a batch, and no new list arrived;
+-- at the close that empty list was still the visit's last, and every post was booked as sold (D-095 undid it at the
+-- next visit). A record without `unseen` (seen in a list, or from before 0.25) is judged as before, and so is one the
+-- server has told us about since the post (AUCTION_CANCELED, AUCTION_HOUSE_AUCTIONS_EXPIRED): that news is newer than it.
+function Ledger.ListCanJudge(rec, now)
+  if not rec.unseen or rec.cancelPending or rec.expiredEvent then return true end
+  if queryAt and rec.postedAt and queryAt > rec.postedAt then return true end
+  return rec.expires ~= nil and now >= rec.expires
+end
+
 -- Vanished auctions (only those of the house we are looking at: the owned list is per house), resolved against a
 -- complete list (D-095).
 local function ResolveGone(st, groups, house, me, now)
   local owned, gone = st.owned, {}
   for id, rec in pairs(owned) do
-    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) and Ledger.Mine(st, rec, me) then
+    if not groups[id] and (house == nil or rec.house == nil or rec.house == house) and Ledger.Mine(st, rec, me)
+        and Ledger.ListCanJudge(rec, now) then
       gone[#gone + 1] = id
     end
   end
@@ -633,6 +651,7 @@ function Ledger.OnOwnedUpdated()
       end
     end
     if not rec.by then rec.by = me end -- listed as mine: claim a pre-D-083 record
+    rec.unseen = nil                   -- D-127: a list has shown it
     local base = rec.soldRowBase or 0
     if live then
       rec.cancelPending = nil -- still listed: whatever AUCTION_CANCELED said, this auction was not cancelled
@@ -760,7 +779,11 @@ function H.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
     -- D-085: the deposit the sell frame charged, split evenly over the auctions of a non-commodity batch
     local dep = p.deposit and (p.isCommodity and p.deposit or Round(p.deposit / max(p.qty or 1, 1))) or nil
     Ledger.Add("post", p.itemID, qty, p.unit, "AUCTION_HOUSE_AUCTION_CREATED", { auctionID = auctionID, deposit = dep })
-    owned[auctionID] = { itemID = p.itemID, qty = qty, unit = p.unit, house = (ns.House.Detect()), by = Me() }
+    -- D-127: created, not yet in any list; its expiry is known from the post's duration, so a vanish found after it
+    -- (next visit, offline expiry) books as expired, not as a sale.
+    local now, dur = GetServerTime(), Ledger.DURATION[p.duration or 0]
+    owned[auctionID] = { itemID = p.itemID, qty = qty, unit = p.unit, house = (ns.House.Detect()), by = Me(),
+      postedAt = now, expires = dur and (now + dur) or nil, unseen = true }
     p.left = p.left - 1
     if p.isCommodity or p.left <= 0 then pendingPost = nil end
   end
@@ -792,7 +815,18 @@ function H.AUCTION_HOUSE_SHOW()
   -- One read-only refresh of our own listings (Blizzard throttles it). Without it, sales only show up once the
   -- player opens the Auctions tab. Switch off with WuweiDB.ledgerQuery = false. [TODO-INGAME] sorts argument.
   if ns.db.ledgerQuery ~= false and C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
-    pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+    if pcall(C_AuctionHouse.QueryOwnedAuctions, {}) then Ledger.NoteQuery() end -- D-127 (also if the hook is missing)
+  end
+end
+
+-- D-127: remember when the owned list was last asked for, whoever asked (post-hook on the C_ function: Blizzard's
+-- Auctions tab and Keys call it too). Server time, so it compares with a record's postedAt across a /reload.
+function Ledger.NoteQuery() queryAt = GetServerTime() end
+function Ledger.QueryAt() return queryAt end
+function Ledger.HookQuery()
+  if Ledger.queryHooked or not (C_AuctionHouse and type(C_AuctionHouse.QueryOwnedAuctions) == "function") then return end
+  if pcall(hooksecurefunc, C_AuctionHouse, "QueryOwnedAuctions", function() pcall(Ledger.NoteQuery) end) then
+    Ledger.queryHooked = true
   end
 end
 
@@ -829,7 +863,7 @@ function Ledger.Hook()
     SafeHook(f, "StartPost", function(frame, item, duration, qty, a, b)
       local isCommodity = key == "CommoditiesSellFrame"
       pendingPost = { itemID = C_Item.GetItemID(item), qty = qty, unit = isCommodity and a or (b or a),
-        isCommodity = isCommodity, left = qty, at = GetTime(),
+        isCommodity = isCommodity, left = qty, at = GetTime(), duration = duration,
         deposit = Ledger.PostDeposit(isCommodity, item, duration, qty) or Ledger.ReadDeposit(frame) }
     end)
   end
@@ -993,6 +1027,7 @@ function Ledger.Init()
   Ledger.Repair4()
   Ledger.Repair5()
   pcall(Ledger.Settle) -- D-054: settles guesses made before their invoice was read (and before 0.6.1)
+  Ledger.HookQuery()
   if Ledger.events then return end
   local ev = CreateFrame("Frame")
   for name in pairs(H) do ev:RegisterEvent(name) end

@@ -210,7 +210,7 @@ function Stock.Return(id, house, now)
   now = now or (GetServerTime and GetServerTime()) or 0
   local r = LastIndex()[id]
   if not (r and r.kind == "expired" and r.house == house and now - r.ts <= Stock.RETURN_DAYS * 86400) then return nil end
-  if ns.Carry and ns.Carry.Item(id) then return nil end -- a carry line is its own play
+  if ns.Carry and (ns.Carry.Held(id) or ns.Carry.Item(id)) then return nil end -- held (D-128, a stale list too); a carry line is its own play
   local bags = LiveBags(id)
   if not (bags and bags > 0) then return nil end
   local basis = ns.Ledger and ns.Ledger.CostBasis(id)

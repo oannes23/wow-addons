@@ -118,8 +118,8 @@ function MailHand.Scan()
       local id = C.GetContainerItemID(bag, slot)
       local e = id and ns.Carry.Item(id)
       local key = bag .. ":" .. slot
-      -- qty 0 is a hold line: stock the owner keeps by hand (a stockpile), never offered for hand-off
-      if e and (tonumber(e.qty) or 0) > 0 and e.to ~= house and not S.skipped[key] and not ns.Polestar.Needed(id) then -- D-113
+      -- qty 0 or `hold` (D-128): stock the owner keeps by hand (a stockpile), never offered for hand-off
+      if e and not e.hold and (tonumber(e.qty) or 0) > 0 and e.to ~= house and not S.skipped[key] and not ns.Polestar.Needed(id) then -- D-113
         local info = C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
         if not (info and info.isLocked) then
           out[#out + 1] = { bag = bag, slot = slot, id = id, count = info and info.stackCount or 1, to = e.to, key = key }

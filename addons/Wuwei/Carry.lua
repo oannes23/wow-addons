@@ -233,7 +233,19 @@ function Carry.StaleText(now)
   return age and format(L["carry list %s old: ignored (re-export it, or edit a line in /wuwei list)"], ns.Plan.AgeText(age)) or nil
 end
 
--- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost, setPiece } with numbers checked, or
+-- D-128: true when the owner holds this item (the line's `hold = 1`): nothing offers to sell it. Read straight from the
+-- list, so it still counts when the list is stale or off or the line has no ask: an old price is dangerous, an old
+-- "don't sell" is not. Buying is untouched (qty and buyMax decide that).
+local function HoldFlag(e) return e.hold == 1 or e.hold == true end
+function Carry.Held(id)
+  local c = Carry.Get()
+  for _, e in ipairs(c and c.items or {}) do
+    if type(e) == "table" and e.id == id then return HoldFlag(e) end
+  end
+  return false
+end
+
+-- The entry for an item: { id, from, to, cut, buyMax, qty, ask, min, note, cost, setPiece, hold } with numbers checked, or
 -- nil. cost (optional, D-118): the pipeline's cost per unit for stock the ledger has no buy for; setPiece (optional,
 -- D-120: `setPiece = 1`): never sold under cost. Neither is in today's export (requested, D-124).
 function Carry.Item(id, now)
@@ -249,7 +261,7 @@ function Carry.Item(id, now)
       local cost = Num(e.cost)
       return { id = id, from = from, to = to, cut = cut, buyMax = buyMax, qty = Num(e.qty) or 1, ask = ask,
                min = min(m, ask), note = e.note, cost = cost and cost > 0 and cost or nil,
-               setPiece = (e.setPiece == 1 or e.setPiece == true) or nil }
+               setPiece = (e.setPiece == 1 or e.setPiece == true) or nil, hold = HoldFlag(e) or nil }
     end
   end
   return nil
@@ -268,13 +280,14 @@ end
 
 -- Plays in list order, in the play shape Keys.lua uses: { id, item = { signal = "CARRY", mode, buyMax, qtyCap,
 -- sellMin, carry = entry }, gain }. Per house (D-079): a line whose `to` is this house is a sell play; one whose
--- `from` is this house and has a buy limit is a buy play; other lines aren't queued here.
+-- `from` is this house and has a buy limit is a buy play; other lines aren't queued here, nor is a held line's sell (D-128).
 function Carry.Plays(house, now)
   local out = {}
   if not Carry.On(now) or not house then return out end
   for _, raw in ipairs(Carry.Get().items) do
     local e = type(raw) == "table" and type(raw.id) == "number" and Carry.Item(raw.id, now)
     local mode = e and ((e.to == house and "sell") or (e.from == house and e.buyMax and "buy")) or nil
+    if mode == "sell" and e.hold then mode = nil end -- D-128
     if mode then
       out[#out + 1] = { id = e.id, gain = e.ask * (1 - e.cut) - (e.buyMax or 0),
         item = { signal = "CARRY", mode = mode, buyMax = e.buyMax, qtyCap = e.qty, sellMin = e.ask, carry = e } }
@@ -301,7 +314,7 @@ function Carry.TooltipLine(id)
     or format(L["→ %s %s (min %s)"], Label(e.to), ns.Plan.Money(e.ask), ns.Plan.Money(e.min))
   local age = Carry.Age()
   local have = ns.Stock and ns.Stock.Text(ns.Stock.Have(id), true) -- D-119: account-wide, "have 4" / "have 4*"
-  return "Wuwei: " .. ns.Plan.Colorize("CARRY", "CARRY") .. " " .. rule .. (e.note and (" · " .. e.note) or "")
+  return "Wuwei: " .. ns.Plan.Colorize("CARRY", "CARRY") .. " " .. rule .. (e.hold and L[" · held, not for sale"] or "") .. (e.note and (" · " .. e.note) or "")
     .. (have and (" · " .. have) or "") .. " · " .. ns.Plan.AgeText(age)
 end
 
@@ -327,7 +340,7 @@ end
 Carry.FLOOR_SHARE = 0.8
 -- D-120: the cost behind break-even is the ledger basis, else the line's pipeline cost; a set piece (e.setPiece, set by
 -- the caller from Carry.SetPiece) also falls back to the buy limit, and its gate is break-even alone (min ignored:
--- never under cost, a tithe candidate instead). hold = "min" | "cost" | "set" | "share" says which limit it broke;
+-- never under cost, a tithe candidate instead). hold = "min" | "cost" | "set" | "share" (or "owner", D-128) says which limit it broke;
 -- under = other sellers' units under the gate (live.rows). A set-piece HOLD has no override.
 local function UnitsUnder(live, price)
   local n = 0
@@ -346,6 +359,11 @@ function Carry.Verdict(e, live, basis)
   local cost = basis or e.cost or e.buyMax or 0
   local Money = ns.Plan.Money
   local v = { floor = fl }
+  if e.hold then -- D-128: the owner's own hold comes before any listing; no price, no override
+    v.action, v.hold = "hold", "owner"
+    v.text = L["HOLD (yours): this line is marked hold, not for sale"]
+    return v
+  end
   if not (live and live.ready) then
     v.action, v.text = "wait", format(L["waiting for the listings · plan ask %s"], Money(e.ask))
     return v

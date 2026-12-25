@@ -234,6 +234,7 @@ function Post.DecisionLines(v, ctx)
   -- What Accept does now (D-101, D-115, D-120)
   local key
   if v.action == "wait" then key = L["Accept: listings still loading, press again"]
+  elseif v.action == "hold" and v.hold == "owner" then key = L["Accept: writes nothing (you marked this line hold)"] -- D-128
   elseif v.action == "hold" and v.hold == "set" then key = L["Accept: writes nothing (a set piece under cost is never sold at a loss)"]
   elseif v.action == "hold" and v.override then
     key = ctx.unit == v.override and format(L["Accept: the price is already %s; click Blizzard's Post"], Money(v.override))

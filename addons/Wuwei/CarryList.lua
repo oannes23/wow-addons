@@ -85,7 +85,7 @@ function CarryList.Rows()
     if type(e) == "table" and type(e.id) == "number" then
       out[#out + 1] = { id = e.id, name = C_Item.GetItemNameByID(e.id), from = tonumber(e.from) or ns.Carry.FROM,
         to = tonumber(e.to) or ns.Carry.TO, buyMax = tonumber(e.buyMax), ask = tonumber(e.ask), min = tonumber(e.min),
-        qty = tonumber(e.qty) or 1, held = Held(e.id), note = e.note, have = ns.Stock and ns.Stock.Have(e.id) or nil }
+        qty = tonumber(e.qty) or 1, held = Held(e.id), hold = e.hold == 1 or e.hold == true or nil, note = e.note, have = ns.Stock and ns.Stock.Have(e.id) or nil }
     end
   end
   return out
@@ -98,6 +98,7 @@ function CarryList.HaveLines(r)
   if r.have then out[#out + 1] = ns.Stock.Text(r.have) end
   if r.held then out[#out + 1] = format(L["in this character's bags: %d"], r.held) end
   out[#out + 1] = CarryList.QtyText(r.qty)
+  if r.hold then out[#out + 1] = L["marked hold: never offered for sale, relist or mail hand-off"] end -- D-128
   return out
 end
 
@@ -240,7 +241,7 @@ function CarryList.Refresh()
       row.id, row.from, row.to = r.id, r.from, r.to
       local icon = ItemIcon(r.id)
       if icon then row.icon:SetTexture(icon) end
-      row.name:SetText(ItemName(r.id, r.name) .. ((r.qty or 0) <= 0 and ("|cffa0a0a0" .. L[" (hold)"] .. "|r") or ""))
+      row.name:SetText(ItemName(r.id, r.name) .. ((r.hold or (r.qty or 0) <= 0) and ("|cffa0a0a0" .. L[" (hold)"] .. "|r") or ""))
       row.route:SetText(CarryList.RouteLabel(r.from, r.to))
       SetBox(row.buy, r.buyMax)
       SetBox(row.ask, r.ask)

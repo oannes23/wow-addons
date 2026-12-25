@@ -50,8 +50,11 @@ end
 -- not stock (D-125: GetItemCount counts them).
 local function Held(id) return ns.Inventory.BagCount(id) end
 
--- D-113: a sell play for an item a quest still needs is never queued.
-local function QuestNeeds(p, house) return Keys.Mode(p, house) == "sell" and ns.Polestar.Needed(p.id) end
+-- A sell play is never queued for an item a quest still needs (D-113) or a carry line marks hold (D-128), whoever
+-- offers it: the carry list, an expiry or the daily plan.
+local function NotForSale(p, house)
+  return Keys.Mode(p, house) == "sell" and ((ns.Carry and ns.Carry.Held(p.id)) or ns.Polestar.Needed(p.id))
+end
 
 -- D-117: the sell queue (`]` loads the next item from the bags into Blizzard's Sell tab). Opt-in until the in-game
 -- taint check (checklist 24) passes: /wuwei keys sell on|off, or the Orrery toggle.
@@ -62,7 +65,7 @@ function Keys.SellSelect() return ns.db and ns.db.keysSellSelect == true or fals
 local function Gate(p, house)
   if p.item and p.item.signal == "REPOST" then return p, "repost" end -- D-090: the auction, not the bags, gates it
   local mode, held = Keys.Mode(p, house), Held(p.id)
-  if QuestNeeds(p, house) then return nil, mode end
+  if NotForSale(p, house) then return nil, mode end
   if mode == "sell" and S.held[p.id] then return nil, mode end -- D-117: skipped with `[` this visit
   if held == nil then return p, mode end
   if mode == "sell" then return held > 0 and p or nil, mode end
@@ -182,10 +185,10 @@ function Keys.Rebuild()
     q = {}
     for _, p in ipairs(reposts) do q[#q + 1] = p end
     for _, p in ipairs(ns.Carry and ns.Carry.Plays(house) or {}) do
-      if not QuestNeeds(p, house) then q[#q + 1] = p end
+      if not NotForSale(p, house) then q[#q + 1] = p end
     end
     for _, p in ipairs(ns.Plan.Plays(house)) do
-      if Keys.PlanPlay(p) and not carried[p.id] and not QuestNeeds(p, house) then q[#q + 1] = p end
+      if Keys.PlanPlay(p) and not carried[p.id] and not NotForSale(p, house) then q[#q + 1] = p end
     end
   end
   S.queue, S.house, S.idx = q, house, 1

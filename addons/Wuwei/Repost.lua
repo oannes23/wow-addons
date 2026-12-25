@@ -77,7 +77,8 @@ function Repost.Plays(house)
   local out = {}
   if not (house and Repost.On()) then return out end
   for _, e in ipairs(Repost.All()) do
-    if e.house == house and not skipped[e.auction] and Repost.Owned(e.auction) then
+    if e.house == house and not skipped[e.auction] and Repost.Owned(e.auction)
+      and not (ns.Carry and ns.Carry.Held(e.item)) then -- D-128: a held item is not re-listed cheaper
       out[#out + 1] = { id = e.item, gain = e.ours - e.suggest,
         item = { signal = "REPOST", mode = "repost", sellMin = e.suggest, repost = e } }
     end

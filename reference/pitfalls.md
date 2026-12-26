@@ -159,7 +159,7 @@ Wuwei's ledger assumed each owned auction is one row and that `AUCTION_CANCELED`
 - Rule: postage = `GetSendMailPrice() - GetSendMailMoney()`. Don't read the price as postage.
 
 ## P-028 · ItemSearchResultInfo.buyoutAmount is per unit, even when quantity > 1 (2026-12-05)
-- Symptom: Wuwei 0.24's seller map put another player's 5x Recipe: Elixir of Giant Growth at 20s each. They had posted at 99s99c each and all 5 sold [INGAME 2026-12-05, the poster's own report]. The same happened to 2x Black Tabby (3g49 read as 1g75) and 3x Elixir of Spirit (2g read as 67s).
+- Symptom: Wuwei 0.24's seller map showed multi-copy auctions at a fraction of their price: five copies posted at 1g each read as 20s each [INGAME 2026-12-05].
 - Cause: D-105 divided `buyoutAmount` by `quantity` for item search results, assuming it was the auction's total like a sold row in `GetOwnedAuctions()` (see `reference/auction-house.md`). For item search results it is the per-unit price: Blizzard's ItemSellFrame copies `searchResult.buyoutAmount` straight into its per-unit price box [SRC Blizzard_AuctionHouseItemSellFrame.lua:325-326].
 - Rule: in `ItemSearchResultInfo`, `buyoutAmount` and `bidAmount` are per unit. Commodity results already give `unitPrice`. The only "total" `buyoutAmount` we know of is the `status == Sold` row of a partly sold commodity auction in `GetOwnedAuctions()`. Test any price field with a multi-quantity case before dividing by quantity.
 

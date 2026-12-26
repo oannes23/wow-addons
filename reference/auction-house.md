@@ -129,7 +129,7 @@ None of them consumes an external analysis pipeline's signals or handles faction
 
 
 ## Owned auctions, cancels and the public file [INGAME 2026-11-15/16, one commodity sale; Wuwei SPEC D-047]
-- **`ItemSearchResultInfo.buyoutAmount` is per unit**, even for an auction holding several copies (quantity > 1): Blizzard's ItemSellFrame seeds its per-unit price from it [SRC Blizzard_AuctionHouseItemSellFrame.lua:325-326]. Five copies posted at 99s99c each read `quantity = 5, buyoutAmount = 9999` [INGAME 2026-12-05 via the poster's own report]. See P-028.
+- **`ItemSearchResultInfo.buyoutAmount` is per unit**, even for an auction holding several copies (quantity > 1): Blizzard's ItemSellFrame seeds its per-unit price from it [SRC Blizzard_AuctionHouseItemSellFrame.lua:325-326]. Five copies posted at 1g each read `quantity = 5, buyoutAmount = 10000` [INGAME 2026-12-05]. See P-028.
 - A partly sold commodity auction appears in `C_AuctionHouse.GetOwnedAuctions()` as **two rows under one auctionID**: the live remainder (`buyoutAmount` = unit price) and a `status == Sold` row for the bought units whose `buyoutAmount` is the **total** (21 x 578 = 12,138). [INGAME, reconstructed from Wuwei's ledger; confirm with a `/dump` (Wuwei checklist 41)]
 - `AUCTION_CANCELED(auctionID)` fired at that partial sale, with no cancel by the player. [INGAME, one observation] Treat the event as "re-check", never as proof of a cancel.
 - The first owned list after opening the AH can arrive without your auctions. [INFER: a record vanished and came back 51 s later as a "new" post]
